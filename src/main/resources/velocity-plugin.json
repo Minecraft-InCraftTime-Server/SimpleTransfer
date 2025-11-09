@@ -1,0 +1,10 @@
+{
+  "id": "simpletransfer",
+  "name": "SimpleTransfer",
+  "version": "${project.version}",
+  "description": "Smart transfer routing plugin with ping monitoring",
+  "authors": [
+    "MineSunshineone"
+  ],
+  "main": "ict.minesunshineone.simpleTransfer.SimpleTransfer"
+}
