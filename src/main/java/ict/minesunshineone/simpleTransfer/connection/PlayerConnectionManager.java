@@ -57,6 +57,9 @@ public class PlayerConnectionManager {
     // 玩家最后一次收到延迟警告的时间 UUID -> 时间戳(毫秒)
     private final Map<UUID, Long> lastPingWarningTime = new ConcurrentHashMap<>();
     
+    // 服务器连接失败记录 玩家UUID -> (服务器名 -> 失败时间戳)
+    private final Map<UUID, Map<String, Long>> serverFailureRecord = new ConcurrentHashMap<>();
+    
     // 玩家登录时间 UUID -> 时间戳(毫秒)
     private final Map<UUID, Long> playerLoginTime = new ConcurrentHashMap<>();
     
@@ -190,6 +193,13 @@ public class PlayerConnectionManager {
                     if (targetRoute != null) {
                         // 检查目标线路是否存在
                         if (configManager.getTransferServers().containsKey(targetRoute)) {
+                            // 检查是否最近连接失败过
+                            if (isServerRecentlyFailed(uuid, targetRoute)) {
+                                logger.warn("玩家 {} 匹配规则 [{}] 但目标线路 {} 最近连接失败，跳过此规则", 
+                                    player.getUsername(), rule.getName(), targetRoute);
+                                continue; // 尝试下一个规则
+                            }
+                            
                             lastRoutes.put(uuid, targetRoute);
                             logDebug("玩家 {} 匹配规则 [{}]，分配 {} 线路", 
                                 player.getUsername(), rule.getName(), targetRoute.toUpperCase());
@@ -206,8 +216,15 @@ public class PlayerConnectionManager {
                 }
             }
             
-            // 如果没有规则匹配，不自动分配线路（由玩家手动选择）
-            logDebug("玩家 {} 未匹配任何规则，不自动分配线路", player.getUsername());
+            // 如果没有规则匹配或所有匹配的服务器都失败过，使用安全服务器
+            if (configManager.isTransferTimeoutProtectionEnabled()) {
+                String safeServer = getSafeServer(uuid);
+                logDebug("玩家 {} 未匹配任何有效规则，使用安全服务器: {}", player.getUsername(), safeServer);
+                lastRoutes.put(uuid, safeServer);
+            } else {
+                // 如果没有规则匹配，不自动分配线路（由玩家手动选择）
+                logDebug("玩家 {} 未匹配任何规则，不自动分配线路", player.getUsername());
+            }
         }).delay(1, TimeUnit.SECONDS).schedule();
     }
     
@@ -327,6 +344,9 @@ public class PlayerConnectionManager {
         manualTransferThisSession.remove(uuid);
         playerLoginTime.remove(uuid);
         lastPingWarningTime.remove(uuid);
+        
+        // 清理服务器失败记录
+        cleanupFailureRecords(uuid);
         
         // 注意：不清理 lastAutoTransferTime 和 pingMonitorEnabled，让设置在重连后依然生效
     }
@@ -1164,5 +1184,114 @@ public class PlayerConnectionManager {
         String city;
         String isp;
         boolean isForeign; // 是否为海外玩家（用于延迟监控豁免）
+    }
+    
+    // ============================================================
+    // 转移超时保护相关方法
+    // ============================================================
+    
+    /**
+     * 记录服务器连接失败
+     * @param playerUuid 玩家UUID
+     * @param serverName 服务器名称
+     */
+    public void recordServerFailure(UUID playerUuid, String serverName) {
+        if (!configManager.isTransferTimeoutProtectionEnabled()) {
+            return;
+        }
+        
+        Map<String, Long> failures = serverFailureRecord.computeIfAbsent(playerUuid, k -> new ConcurrentHashMap<>());
+        failures.put(serverName, System.currentTimeMillis());
+        
+        logDebug("记录玩家 {} 连接服务器 {} 失败", playerUuid, serverName);
+    }
+    
+    /**
+     * 玩家成功连接到服务器时调用
+     * 清除该服务器的失败记录
+     * @param playerUuid 玩家UUID
+     * @param serverName 服务器名称
+     */
+    public void onServerConnected(UUID playerUuid, String serverName) {
+        if (!configManager.isTransferTimeoutProtectionEnabled()) {
+            return;
+        }
+        
+        Map<String, Long> failures = serverFailureRecord.get(playerUuid);
+        if (failures != null) {
+            Long removed = failures.remove(serverName);
+            if (removed != null) {
+                logDebug("清除玩家 {} 对服务器 {} 的失败记录", playerUuid, serverName);
+            }
+        }
+    }
+    
+    /**
+     * 检查服务器是否最近连接失败过
+     * @param playerUuid 玩家UUID
+     * @param serverName 服务器名称
+     * @return 是否在失败记忆时间内
+     */
+    public boolean isServerRecentlyFailed(UUID playerUuid, String serverName) {
+        if (!configManager.isTransferTimeoutProtectionEnabled()) {
+            return false;
+        }
+        
+        Map<String, Long> failures = serverFailureRecord.get(playerUuid);
+        if (failures == null) {
+            return false;
+        }
+        
+        Long failureTime = failures.get(serverName);
+        if (failureTime == null) {
+            return false;
+        }
+        
+        long memoryDuration = configManager.getFailureMemoryDuration() * 1000L;
+        long elapsed = System.currentTimeMillis() - failureTime;
+        
+        if (elapsed > memoryDuration) {
+            // 超过记忆时间，清除记录
+            failures.remove(serverName);
+            return false;
+        }
+        
+        return true;
+    }
+    
+    /**
+     * 清理玩家的失败记录（玩家离开时调用）
+     * @param playerUuid 玩家UUID
+     */
+    public void cleanupFailureRecords(UUID playerUuid) {
+        serverFailureRecord.remove(playerUuid);
+    }
+    
+    /**
+     * 获取安全服务器（排除最近失败的服务器）
+     * @param playerUuid 玩家UUID
+     * @return 安全服务器名称，如果都失败则返回配置的fallback服务器
+     */
+    public String getSafeServer(UUID playerUuid) {
+        String fallback = configManager.getFallbackServer();
+        
+        // 如果fallback服务器没有失败过，直接返回
+        if (!isServerRecentlyFailed(playerUuid, fallback)) {
+            return fallback;
+        }
+        
+        // 尝试找一个没有失败过的服务器
+        for (String serverName : configManager.getServers().keySet()) {
+            if (!isServerRecentlyFailed(playerUuid, serverName)) {
+                logDebug("玩家 {} 的fallback服务器 {} 最近失败过，使用备选服务器 {}", 
+                    playerUuid, fallback, serverName);
+                return serverName;
+            }
+        }
+        
+        // 如果所有服务器都失败过，清空失败记录并返回fallback
+        logDebug("玩家 {} 所有服务器都失败过，清空失败记录", playerUuid);
+        cleanupFailureRecords(playerUuid);
+        return fallback;
     }
 }

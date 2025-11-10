@@ -33,6 +33,12 @@ public class ConfigManager {
     private String rulesFile = "rules.conf";
     private boolean rulesEnabled = true;
     
+    // 转移超时保护配置
+    private boolean transferTimeoutProtectionEnabled = true;
+    private String fallbackServer = "bgp";
+    private int transferTimeout = 4000;
+    private int failureMemoryDuration = 300;
+    
     public ConfigManager(Logger logger, Path dataDirectory) {
         this.logger = logger;
         this.dataDirectory = dataDirectory;
@@ -101,6 +107,22 @@ public class ConfigManager {
                     rulesFile = rulesFilePath;
                     if (debugMode) {
                         logger.debug("规则文件路径配置: {}", rulesFile);
+                    }
+                }
+                
+                // 读取转移超时保护配置
+                ConfigurationNode timeoutProtection = settings.node("transfer_timeout_protection");
+                if (!timeoutProtection.virtual()) {
+                    transferTimeoutProtectionEnabled = timeoutProtection.node("enabled").getBoolean(true);
+                    fallbackServer = timeoutProtection.node("fallback_server").getString("default.bgp");
+                    transferTimeout = timeoutProtection.node("timeout").getInt(4000);
+                    failureMemoryDuration = timeoutProtection.node("failure_memory_duration").getInt(300);
+                    
+                    if (debugMode) {
+                        logger.debug("转移超时保护: {}", transferTimeoutProtectionEnabled ? "已启用" : "已禁用");
+                        logger.debug("  - 安全服务器: {}", fallbackServer);
+                        logger.debug("  - 超时时间: {}ms", transferTimeout);
+                        logger.debug("  - 失败记忆时长: {}秒", failureMemoryDuration);
                     }
                 }
                 
@@ -362,5 +384,37 @@ public class ConfigManager {
      */
     public List<TransferRule> getTransferRules() {
         return new ArrayList<>(transferRules);
+    }
+    
+    // 转移超时保护相关getter方法
+    
+    public boolean isTransferTimeoutProtectionEnabled() {
+        return transferTimeoutProtectionEnabled;
+    }
+    
+    public String getFallbackServer() {
+        return fallbackServer;
+    }
+    
+    /**
+     * 根据 group.server 格式获取服务器信息
+     * @param serverKey 格式: "groupName.serverName" 例如 "default.bgp"
+     * @return 对应的 ServerInfo，如果未找到返回 null
+     */
+    public ServerInfo getServerByKey(String serverKey) {
+        if (serverKey == null) {
+            return null;
+        }
+        
+        // 格式必须为: group.server
+        return servers.get(serverKey);
+    }
+    
+    public int getTransferTimeout() {
+        return transferTimeout;
+    }
+    
+    public int getFailureMemoryDuration() {
+        return failureMemoryDuration;
     }
 }

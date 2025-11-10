@@ -4,12 +4,15 @@ import com.google.inject.Inject;
 import com.velocitypowered.api.event.Subscribe;
 import com.velocitypowered.api.event.connection.DisconnectEvent;
 import com.velocitypowered.api.event.connection.PostLoginEvent;
+import com.velocitypowered.api.event.player.KickedFromServerEvent;
+import com.velocitypowered.api.event.player.ServerConnectedEvent;
 import com.velocitypowered.api.event.proxy.ProxyInitializeEvent;
 import com.velocitypowered.api.event.proxy.ProxyShutdownEvent;
 import com.velocitypowered.api.plugin.Plugin;
 import com.velocitypowered.api.plugin.annotation.DataDirectory;
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ProxyServer;
+import com.velocitypowered.api.proxy.server.RegisteredServer;
 import ict.minesunshineone.simpleTransfer.command.CommandRegistry;
 import ict.minesunshineone.simpleTransfer.config.ConfigManager;
 import ict.minesunshineone.simpleTransfer.connection.PlayerConnectionManager;
@@ -23,6 +26,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 @Plugin(
@@ -188,6 +192,90 @@ public class SimpleTransfer {
         connectionManager.onPlayerDisconnect(player.getUniqueId());
         
     // 日志关于玩家断开连接的信息已被移除（冗余），若需调试可在连接管理器中启用调试日志
+    }
+    
+    /**
+     * 监听玩家连接到服务器的事件
+     * 用于超时保护：记录成功连接的服务器，清理失败记录
+     */
+    @Subscribe
+    public void onServerConnected(ServerConnectedEvent event) {
+        if (!configManager.isTransferTimeoutProtectionEnabled()) {
+            return;
+        }
+        
+        Player player = event.getPlayer();
+        RegisteredServer server = event.getServer();
+        UUID playerUuid = player.getUniqueId();
+        String serverName = server.getServerInfo().getName();
+        
+        // 成功连接到服务器后，通知连接管理器清理该服务器的失败记录
+        connectionManager.onServerConnected(playerUuid, serverName);
+        
+        if (configManager.isDebugMode()) {
+            logger.info("[超时保护] 玩家 {} 成功连接到服务器 {}", player.getUsername(), serverName);
+        }
+    }
+    
+    /**
+     * 监听玩家被服务器踢出的事件
+     * 用于超时保护：检测连接超时并尝试转移到备用服务器
+     */
+    @Subscribe
+    public void onKickedFromServer(KickedFromServerEvent event) {
+        if (!configManager.isTransferTimeoutProtectionEnabled()) {
+            return;
+        }
+        
+        Player player = event.getPlayer();
+        RegisteredServer kickedFrom = event.getServer();
+        UUID playerUuid = player.getUniqueId();
+        String serverName = kickedFrom.getServerInfo().getName();
+        
+        // 检查是否是连接超时导致的踢出
+        Component kickReason = event.getServerKickReason().orElse(null);
+        if (kickReason != null) {
+            String reasonText = kickReason.toString().toLowerCase();
+            
+            // 检测常见的超时相关关键词
+            boolean isTimeout = reasonText.contains("timeout") || 
+                              reasonText.contains("timed out") ||
+                              reasonText.contains("connection") ||
+                              reasonText.contains("disconnect");
+            
+            if (isTimeout) {
+                // 记录服务器连接失败
+                connectionManager.recordServerFailure(playerUuid, serverName);
+                
+                if (configManager.isDebugMode()) {
+                    logger.warn("[超时保护] 玩家 {} 连接服务器 {} 超时: {}", 
+                        player.getUsername(), serverName, reasonText);
+                }
+                
+                // 尝试转移到安全服务器
+                String safeServer = connectionManager.getSafeServer(playerUuid);
+                if (safeServer != null && configManager.getTransferServers().containsKey(safeServer)) {
+                    ServerInfo serverInfo = configManager.getTransferServers().get(safeServer);
+                    
+                    player.sendMessage(Component.text()
+                        .append(Component.text("[ST] ", NamedTextColor.GOLD))
+                        .append(Component.text("检测到连接超时，正在转移到备用服务器: ", NamedTextColor.YELLOW))
+                        .append(Component.text(safeServer, NamedTextColor.GREEN))
+                        .build());
+                    
+                    // 使用 KickedFromServerEvent 的结果重定向功能
+                    server.getServer(serverInfo.getHost())
+                        .ifPresent(registeredServer -> {
+                            event.setResult(KickedFromServerEvent.RedirectPlayer.create(registeredServer));
+                            
+                            if (configManager.isDebugMode()) {
+                                logger.info("[超时保护] 已将玩家 {} 重定向到安全服务器 {}", 
+                                    player.getUsername(), safeServer);
+                            }
+                        });
+                }
+            }
+        }
     }
 
     /**
