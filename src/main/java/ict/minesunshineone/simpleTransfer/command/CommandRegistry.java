@@ -19,6 +19,7 @@ public class CommandRegistry {
     private final PingMonitor pingMonitor;
     private final Logger logger;
     private final PlayerConnectionManager connectionManager;
+    private final SimpleTransfer plugin;
     
     // 记录已注册的命令，用于重载时注销
     private final Map<String, CommandMeta> registeredCommands = new HashMap<>();
@@ -32,6 +33,7 @@ public class CommandRegistry {
         this.pingMonitor = pingMonitor;
         this.logger = logger;
         this.connectionManager = connectionManager;
+        this.plugin = plugin;
     }
 
     /**
@@ -83,7 +85,7 @@ public class CommandRegistry {
     private void registerMainCommand() {
         CommandManager commandManager = server.getCommandManager();
         
-        MainCommand mainCommand = new MainCommand(configManager, pingMonitor, this, connectionManager, server);
+        MainCommand mainCommand = new MainCommand(configManager, pingMonitor, this, connectionManager, server, plugin);
         mainCommandMeta = commandManager.metaBuilder("simpletransfer")
                 .aliases("st", "transfer")
                 .build();

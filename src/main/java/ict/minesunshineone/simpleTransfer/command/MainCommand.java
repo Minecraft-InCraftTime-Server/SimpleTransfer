@@ -1,7 +1,9 @@
 package ict.minesunshineone.simpleTransfer.command;
 
+import com.velocitypowered.api.command.CommandSource;
 import com.velocitypowered.api.command.SimpleCommand;
 import com.velocitypowered.api.proxy.Player;
+import ict.minesunshineone.simpleTransfer.SimpleTransfer;
 import ict.minesunshineone.simpleTransfer.config.ConfigManager;
 import ict.minesunshineone.simpleTransfer.connection.PlayerConnectionManager;
 import ict.minesunshineone.simpleTransfer.model.ServerInfo;
@@ -12,6 +14,7 @@ import net.kyori.adventure.text.format.NamedTextColor;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 public class MainCommand implements SimpleCommand {
     
@@ -20,14 +23,17 @@ public class MainCommand implements SimpleCommand {
     private final CommandRegistry commandRegistry;
     private final PlayerConnectionManager connectionManager;
     private final com.velocitypowered.api.proxy.ProxyServer server;
+        private final SimpleTransfer plugin;
 
     public MainCommand(ConfigManager configManager, PingMonitor pingMonitor, CommandRegistry commandRegistry,
-                      PlayerConnectionManager connectionManager, com.velocitypowered.api.proxy.ProxyServer server) {
+                                          PlayerConnectionManager connectionManager, com.velocitypowered.api.proxy.ProxyServer server,
+                                          SimpleTransfer plugin) {
         this.configManager = configManager;
         this.pingMonitor = pingMonitor;
         this.commandRegistry = commandRegistry;
         this.connectionManager = connectionManager;
         this.server = server;
+                this.plugin = plugin;
     }
 
     @Override
@@ -786,78 +792,165 @@ public class MainCommand implements SimpleCommand {
      * 管理员命令: 手动转移玩家线路
      */
     private void adminTransferPlayer(Invocation invocation, String[] args) {
-        // 权限检查
-        if (!invocation.source().hasPermission("simpletransfer.admin")) {
-            invocation.source().sendMessage(Component.text()
+        CommandSource source = invocation.source();
+
+        if (!source.hasPermission("simpletransfer.admin")) {
+            source.sendMessage(Component.text()
                     .append(Component.text(" ✘ ", NamedTextColor.RED))
                     .append(Component.text("您没有权限使用此命令！", net.kyori.adventure.text.format.TextColor.color(0xFFAAAA)))
                     .build());
             return;
         }
-        
+
         if (args.length < 3) {
-            invocation.source().sendMessage(Component.text()
+            source.sendMessage(Component.text()
                     .append(Component.text(" ✘ ", NamedTextColor.RED))
-                    .append(Component.text("用法: /st transfer <玩家名> <线路>", net.kyori.adventure.text.format.TextColor.color(0xFFAAAA)))
+                    .append(Component.text("用法: /st transfer <玩家名或UUID> <线路>", net.kyori.adventure.text.format.TextColor.color(0xFFAAAA)))
                     .build());
-            invocation.source().sendMessage(Component.text()
+            source.sendMessage(Component.text()
                     .append(Component.text(" ➤ ", net.kyori.adventure.text.format.TextColor.color(0x00DDFF)))
                     .append(Component.text("可用线路: ", NamedTextColor.WHITE))
-                    .append(Component.text(String.join(", ", configManager.getTransferServers().keySet()), 
+                    .append(Component.text(String.join(", ", configManager.getTransferServers().keySet()),
                             net.kyori.adventure.text.format.TextColor.color(0xAAFFFF)))
                     .build());
             return;
         }
-        
-        String playerName = args[1];
+
+        String targetInput = args[1];
         String routeName = args[2].toLowerCase();
-        
-        Player targetPlayer = server.getPlayer(playerName).orElse(null);
-        
-        if (targetPlayer == null) {
-            invocation.source().sendMessage(Component.text()
-                    .append(Component.text(" ✘ ", NamedTextColor.RED))
-                    .append(Component.text("玩家 " + playerName + " 不在线或不存在！", net.kyori.adventure.text.format.TextColor.color(0xFFAAAA)))
-                    .build());
-            return;
-        }
-        
+
         ServerInfo serverInfo = configManager.getTransferServers().get(routeName);
-        
+
         if (serverInfo == null) {
-            invocation.source().sendMessage(Component.text()
+            source.sendMessage(Component.text()
                     .append(Component.text(" ✘ ", NamedTextColor.RED))
                     .append(Component.text("线路 " + routeName + " 不存在！", net.kyori.adventure.text.format.TextColor.color(0xFFAAAA)))
                     .build());
-            invocation.source().sendMessage(Component.text()
+            source.sendMessage(Component.text()
                     .append(Component.text(" ➤ ", net.kyori.adventure.text.format.TextColor.color(0x00DDFF)))
                     .append(Component.text("可用线路: ", NamedTextColor.WHITE))
-                    .append(Component.text(String.join(", ", configManager.getTransferServers().keySet()), 
+                    .append(Component.text(String.join(", ", configManager.getTransferServers().keySet()),
                             net.kyori.adventure.text.format.TextColor.color(0xAAFFFF)))
                     .build());
             return;
         }
-        
-        // 执行转移
-        invocation.source().sendMessage(Component.text(" "));
-        invocation.source().sendMessage(Component.text()
-                .append(Component.text("正在将玩家 ", NamedTextColor.WHITE))
-                .append(Component.text(targetPlayer.getUsername(), net.kyori.adventure.text.format.TextColor.color(0x00FF88)))
-                .append(Component.text(" 转移到线路 ", NamedTextColor.WHITE))
-                .append(Component.text("[" + routeName.toUpperCase() + "]", net.kyori.adventure.text.format.TextColor.color(0x00DDFF)))
-                .append(Component.text("...", NamedTextColor.WHITE))
+
+        Player onlinePlayer = server.getPlayer(targetInput).orElse(null);
+
+        if (onlinePlayer != null) {
+                        // 若在线玩家为 Geyser/Floodgate（Bedrock）连接，则跳过处理
+                        if (connectionManager.isFloodgatePlayer(onlinePlayer.getUniqueId())) {
+                                source.sendMessage(Component.text()
+                                                .append(Component.text(" ✦ ", NamedTextColor.GOLD))
+                                                .append(Component.text("目标玩家通过 Geyser/Floodgate 连接，已跳过 SimpleTransfer 处理", net.kyori.adventure.text.format.TextColor.color(0xFFDD55)))
+                                                .build());
+                                return;
+                        }
+            source.sendMessage(Component.text(" "));
+            source.sendMessage(Component.text()
+                    .append(Component.text("正在将玩家 ", NamedTextColor.WHITE))
+                    .append(Component.text(onlinePlayer.getUsername(), net.kyori.adventure.text.format.TextColor.color(0x00FF88)))
+                    .append(Component.text(" 转移到线路 ", NamedTextColor.WHITE))
+                    .append(Component.text("[" + routeName.toUpperCase() + "]", net.kyori.adventure.text.format.TextColor.color(0x00DDFF)))
+                    .append(Component.text("...", NamedTextColor.WHITE))
+                    .build());
+            source.sendMessage(Component.text(" "));
+
+            onlinePlayer.sendMessage(Component.text(" "));
+            onlinePlayer.sendMessage(Component.text()
+                    .append(Component.text("管理员正在将您转移到线路 ", NamedTextColor.WHITE))
+                    .append(Component.text("[" + serverInfo.getDisplayName() + "]", net.kyori.adventure.text.format.TextColor.color(0x00DDFF)))
+                    .build());
+            onlinePlayer.sendMessage(Component.text(" "));
+
+            connectionManager.adminTransferPlayer(onlinePlayer, routeName, serverInfo);
+            return;
+        }
+
+        source.sendMessage(Component.text()
+                .append(Component.text(" ➤ ", net.kyori.adventure.text.format.TextColor.color(0x00DDFF)))
+                .append(Component.text("玩家当前不在线，正在更新其历史线路记录...", NamedTextColor.WHITE))
                 .build());
-        invocation.source().sendMessage(Component.text(" "));
-        
-        // 通知目标玩家
-        targetPlayer.sendMessage(Component.text(" "));
-        targetPlayer.sendMessage(Component.text()
-                .append(Component.text("管理员正在将您转移到线路 ", NamedTextColor.WHITE))
-                .append(Component.text("[" + serverInfo.getDisplayName() + "]", net.kyori.adventure.text.format.TextColor.color(0x00DDFF)))
-                .build());
-        targetPlayer.sendMessage(Component.text(" "));
-        
-        // 执行转移
-        connectionManager.adminTransferPlayer(targetPlayer, routeName, serverInfo);
+
+        UUID directUuid = tryParseUuid(targetInput);
+                if (directUuid != null) {
+                        updateOfflineRouteRecord(source, directUuid, targetInput, routeName, serverInfo);
+                        return;
+                }
+
+                connectionManager.findPlayerUuidByName(targetInput)
+                                .ifPresentOrElse(uuid -> updateOfflineRouteRecord(source, uuid, targetInput, routeName, serverInfo),
+                                                () -> sendAsyncMessage(source, Component.text()
+                                                                .append(Component.text(" ✘ ", NamedTextColor.RED))
+                                                                .append(Component.text("未找到玩家 " + targetInput + " 的历史线路记录，请确认名称是否正确或直接使用 UUID", net.kyori.adventure.text.format.TextColor.color(0xFFAAAA)))
+                                                                .build()));
+        connectionManager.findPlayerUuidByName(targetInput)
+                .ifPresentOrElse(uuid -> {
+                    if (connectionManager.isFloodgatePlayer(uuid)) {
+                        sendAsyncMessage(source, Component.text()
+                                .append(Component.text(" ✦ ", NamedTextColor.GOLD))
+                                .append(Component.text("目标玩家通过 Geyser/Floodgate 连接，已跳过 SimpleTransfer 处理", net.kyori.adventure.text.format.TextColor.color(0xFFDD55)))
+                                .build());
+                        return;
+                    }
+
+                    updateOfflineRouteRecord(source, uuid, targetInput, routeName, serverInfo);
+                }, () -> sendAsyncMessage(source, Component.text()
+                        .append(Component.text(" ✘ ", NamedTextColor.RED))
+                        .append(Component.text("未找到玩家 " + targetInput + " 的历史线路记录，请确认名称是否正确或直接使用 UUID", net.kyori.adventure.text.format.TextColor.color(0xFFAAAA)))
+                        .build()));
     }
+
+        private void updateOfflineRouteRecord(CommandSource source, UUID targetUuid, String targetName,
+                                                                                  String routeName, ServerInfo serverInfo) {
+                String operatorName = getSourceName(source);
+                String resolvedName = targetName;
+                if (resolvedName == null || tryParseUuid(resolvedName) != null) {
+                    resolvedName = connectionManager.getLastKnownUsername(targetUuid)
+                            .orElse(resolvedName != null ? resolvedName : targetUuid.toString());
+                }
+
+                final String displayName = resolvedName;
+
+                connectionManager.updateOfflineRoute(targetUuid, routeName, displayName, operatorName)
+                                .whenComplete((success, error) -> {
+                                        if (error != null || !Boolean.TRUE.equals(success)) {
+                                                sendAsyncMessage(source, Component.text()
+                                                                .append(Component.text(" ✘ ", NamedTextColor.RED))
+                                                                .append(Component.text("更新线路记录失败，请检查控制台日志。", net.kyori.adventure.text.format.TextColor.color(0xFFAAAA)))
+                                                                .build());
+                                                return;
+                                        }
+
+                                        sendAsyncMessage(source, Component.text()
+                                                        .append(Component.text(" ✓ ", NamedTextColor.GREEN))
+                                                        .append(Component.text("已将玩家 ", NamedTextColor.WHITE))
+                                    .append(Component.text(displayName, net.kyori.adventure.text.format.TextColor.color(0x00FF88)))
+                                                        .append(Component.text(" 的历史线路更新为 ", NamedTextColor.WHITE))
+                                                        .append(Component.text("[" + routeName.toUpperCase() + "] ",
+                                                                        net.kyori.adventure.text.format.TextColor.color(0x00DDFF)))
+                                                        .append(Component.text(serverInfo.getDescription(), net.kyori.adventure.text.format.TextColor.color(0xAAFFFF)))
+                                                        .append(Component.text("，玩家下次登录时将自动应用。", NamedTextColor.WHITE))
+                                                        .build());
+                                });
+        }
+
+        private void sendAsyncMessage(CommandSource source, Component message) {
+                server.getScheduler().buildTask(plugin, () -> source.sendMessage(message)).schedule();
+        }
+
+        private String getSourceName(CommandSource source) {
+                if (source instanceof Player player) {
+                        return player.getUsername();
+                }
+                return "控制台";
+        }
+
+        private UUID tryParseUuid(String input) {
+                try {
+                        return UUID.fromString(input);
+                } catch (IllegalArgumentException ignored) {
+                        return null;
+                }
+        }
 }

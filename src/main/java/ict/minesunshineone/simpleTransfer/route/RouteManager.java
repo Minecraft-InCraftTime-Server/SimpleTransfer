@@ -36,8 +36,12 @@ public class RouteManager {
      * 记录玩家使用的线路
      */
     public void recordPlayerRoute(Player player, String routeName) {
-        databaseManager.saveRoute(player.getUniqueId(), routeName);
-        logger.info("记录玩家 {} 使用线路: {}", player.getUsername(), routeName);
+    boolean saved = databaseManager.saveRoute(player.getUniqueId(), routeName, player.getUsername());
+        if (saved) {
+            logger.info("记录玩家 {} 使用线路: {}", player.getUsername(), routeName);
+        } else {
+            logger.warn("无法保存玩家 {} 的线路记录: {}", player.getUsername(), routeName);
+        }
     }
     
     /**

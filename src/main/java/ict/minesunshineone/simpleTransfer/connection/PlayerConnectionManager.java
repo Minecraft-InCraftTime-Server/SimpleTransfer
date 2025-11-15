@@ -15,6 +15,8 @@ import java.net.InetAddress;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.*;
+import java.lang.reflect.Method;
+import java.lang.reflect.InvocationTargetException;
 
 /**
  * 玩家连接管理器
@@ -108,6 +110,50 @@ public class PlayerConnectionManager {
         // 不再启动时加载所有记录，改为懒加载（玩家登录时按需加载）
         logger.info("线路记录采用懒加载模式，将在玩家登录时按需从数据库读取");
     }
+
+    // ========== Floodgate/Geyser 检测（可选，使用反射避免编译时依赖） ==========
+    private volatile boolean floodgateInitAttempted = false;
+    private volatile boolean floodgateAvailable = false;
+    private Class<?> floodgateApiClass = null;
+    private Method floodgateGetInstance = null;
+    private Method floodgateIsFloodgatePlayer = null;
+
+    private synchronized void initFloodgateReflection() {
+        if (floodgateInitAttempted) return;
+        floodgateInitAttempted = true;
+        try {
+            floodgateApiClass = Class.forName("org.geysermc.floodgate.api.FloodgateApi");
+            floodgateGetInstance = floodgateApiClass.getMethod("getInstance");
+            // FloodgateApi#isFloodgatePlayer(java.util.UUID)
+            floodgateIsFloodgatePlayer = floodgateApiClass.getMethod("isFloodgatePlayer", java.util.UUID.class);
+            Object apiInstance = floodgateGetInstance.invoke(null);
+            if (apiInstance != null) {
+                floodgateAvailable = true;
+                logDebug("检测到 Floodgate API，可启用 Geyser/Floodgate 绕过逻辑");
+            }
+        } catch (ClassNotFoundException e) {
+            logDebug("未检测到 Floodgate API，跳过 Geyser 绕过功能");
+        } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException e) {
+            logger.warn("尝试初始化 Floodgate 反射接口时出错，将禁用 Geyser 绕过：{}", e.getMessage());
+        }
+    }
+
+    /**
+     * 判断指定 UUID 是否为 Floodgate（Geyser/Bedrock）玩家。若未加载 Floodgate API，返回 false。
+     */
+    public boolean isFloodgatePlayer(UUID uuid) {
+        if (!floodgateInitAttempted) initFloodgateReflection();
+        if (!floodgateAvailable) return false;
+
+        try {
+            Object apiInstance = floodgateGetInstance.invoke(null);
+            Object result = floodgateIsFloodgatePlayer.invoke(apiInstance, uuid);
+            if (result instanceof Boolean) return (Boolean) result;
+        } catch (IllegalAccessException | InvocationTargetException e) {
+            logger.warn("调用 Floodgate API 检测时出错: {}", e.getMessage());
+        }
+        return false;
+    }
     
     /**
      * 输出 DEBUG 级别日志（受配置文件控制）
@@ -123,6 +169,11 @@ public class PlayerConnectionManager {
      */
     public void initializePlayer(Player player) {
         UUID uuid = player.getUniqueId();
+        // 若为 Geyser/Floodgate 玩家，跳过本插件的处理
+        if (isFloodgatePlayer(uuid)) {
+            logDebug("玩家 {} 被识别为 Geyser/Floodgate 玩家，跳过 SimpleTransfer 初始化", player.getUsername());
+            return;
+        }
         
         // 初始化延迟历史
         latencyHistory.putIfAbsent(uuid, new ArrayList<>());
@@ -144,6 +195,12 @@ public class PlayerConnectionManager {
             if (savedRoute != null) {
                 lastRoutes.put(uuid, savedRoute);
                 logDebug("玩家 {} 从数据库加载线路记录: {}", player.getUsername(), savedRoute);
+
+                CompletableFuture.supplyAsync(() -> databaseManager.saveRoute(uuid, savedRoute, player.getUsername()), databaseExecutor)
+                        .exceptionally(e -> {
+                            logger.error("更新玩家 {} 的用户名记录时出错", player.getUsername(), e);
+                            return false;
+                        });
             } else {
                 // 数据库也没有记录，检测玩家地理位置后设置默认线路
                 setDefaultRouteForNewPlayer(player);
@@ -277,6 +334,11 @@ public class PlayerConnectionManager {
      */
     public boolean tryAutoTransfer(Player player) {
         UUID uuid = player.getUniqueId();
+        // Floodgate 玩家跳过自动转移
+        if (isFloodgatePlayer(uuid)) {
+            logDebug("玩家 {} 为 Geyser/Floodgate，跳过自动转移", player.getUsername());
+            return false;
+        }
         
         // 检查本次登录是否已手动转发（避免重复提示）
         if (manualTransferThisSession.remove(uuid)) {
@@ -366,19 +428,56 @@ public class PlayerConnectionManager {
      */
     public void recordRoute(Player player, String routeName) {
         UUID uuid = player.getUniqueId();
+        // Floodgate 玩家不记录线路
+        if (isFloodgatePlayer(uuid)) {
+            logDebug("不记录 Geyser/Floodgate 玩家 {} 的线路", player.getUsername());
+            return;
+        }
         lastRoutes.put(uuid, routeName);
         
         logger.info("记录玩家 {} 使用线路: {}", player.getUsername(), routeName);
         
         // 异步保存到数据库
-        CompletableFuture.runAsync(() -> {
-            try {
-                databaseManager.saveRoute(uuid, routeName);
-                logDebug("异步保存线路记录成功: {} -> {}", player.getUsername(), routeName);
-            } catch (Exception e) {
-                logger.error("异步保存线路记录失败: {} -> {}", player.getUsername(), routeName, e);
-            }
-        }, databaseExecutor);
+        CompletableFuture.supplyAsync(() -> databaseManager.saveRoute(uuid, routeName, player.getUsername()), databaseExecutor)
+            .thenAccept(saved -> {
+                if (saved) {
+                    logDebug("异步保存线路记录成功: {} -> {}", player.getUsername(), routeName);
+                } else {
+                    logger.warn("异步保存线路记录失败: {} -> {}", player.getUsername(), routeName);
+                }
+            })
+            .exceptionally(e -> {
+                logger.error("异步保存线路记录时发生异常: {} -> {}", player.getUsername(), routeName, e);
+                return null;
+            });
+    }
+
+    /**
+     * 更新离线玩家的线路记录
+     */
+    public CompletableFuture<Boolean> updateOfflineRoute(UUID targetUuid, String routeName,
+                                                         String targetDisplayName, String operatorDisplayName) {
+        lastRoutes.put(targetUuid, routeName);
+
+        String displayName = targetDisplayName != null ? targetDisplayName : targetUuid.toString();
+        String operatorName = operatorDisplayName != null ? operatorDisplayName : "未知操作源";
+
+        logger.info("管理员 {} 将玩家 {} ({}) 的线路记录更新为 {}", operatorName, displayName, targetUuid, routeName);
+
+        return CompletableFuture.supplyAsync(() -> databaseManager.saveRoute(targetUuid, routeName, targetDisplayName), databaseExecutor)
+                .thenApply(saved -> {
+                    if (saved) {
+                        logDebug("离线线路记录保存成功: {} -> {}", displayName, routeName);
+                        return true;
+                    }
+
+                    logger.warn("离线线路记录保存失败: {} -> {}", displayName, routeName);
+                    return false;
+                })
+                .exceptionally(e -> {
+                    logger.error("更新离线玩家 {} ({}) 的线路记录时发生异常", displayName, targetUuid, e);
+                    return false;
+                });
     }
     
     /**
@@ -386,6 +485,20 @@ public class PlayerConnectionManager {
      */
     public String getCurrentRoute(UUID uuid) {
         return lastRoutes.get(uuid);
+    }
+
+    /**
+     * 根据玩家名称查找 UUID（优先使用数据库记录）
+     */
+    public Optional<UUID> findPlayerUuidByName(String username) {
+        return databaseManager.getUuidByUsername(username);
+    }
+
+    /**
+     * 获取玩家最近一次记录的用户名
+     */
+    public Optional<String> getLastKnownUsername(UUID uuid) {
+        return databaseManager.getLastUsername(uuid);
     }
     
     /**
@@ -437,6 +550,12 @@ public class PlayerConnectionManager {
      */
     public void sendPendingMessages(Player player) {
         UUID uuid = player.getUniqueId();
+        // Floodgate 玩家跳过消息发送（无需本插件发送）
+        if (isFloodgatePlayer(uuid)) {
+            logDebug("跳过向 Geyser/Floodgate 玩家 {} 发送待处理消息", player.getUsername());
+            pendingMessages.remove(uuid);
+            return;
+        }
         List<Component> messages = pendingMessages.remove(uuid);
         
         if (messages != null && !messages.isEmpty()) {

@@ -6,7 +6,9 @@ import org.slf4j.Logger;
 import java.nio.file.Path;
 import java.sql.*;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -55,8 +57,9 @@ public class DatabaseManager {
             connection = DriverManager.getConnection(jdbcUrl, "sa", "");
             logger.info("H2 数据库已连接: {}", dbPath);
             
-            // 创建表
+            // 创建或升级表结构
             createTables();
+            upgradeSchema();
             
         } catch (Exception e) {
             logger.error("初始化 H2 数据库失败", e);
@@ -71,36 +74,75 @@ public class DatabaseManager {
             CREATE TABLE IF NOT EXISTS player_routes (
                 uuid VARCHAR(36) PRIMARY KEY,
                 route_name VARCHAR(50) NOT NULL,
-                last_updated TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                INDEX idx_route (route_name)
+                last_username VARCHAR(16),
+                last_updated TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
             """;
-        
+
         try (Statement stmt = connection.createStatement()) {
             stmt.execute(createTableSQL);
             logDebug("数据库表已创建或已存在");
+
+            // 确保索引存在
+            stmt.execute("CREATE INDEX IF NOT EXISTS idx_route ON player_routes(route_name)");
+            stmt.execute("CREATE INDEX IF NOT EXISTS idx_username ON player_routes(last_username)");
         } catch (SQLException e) {
             logger.error("创建数据库表失败", e);
+        }
+    }
+
+    /**
+     * 升级数据库表结构（为旧版本添加缺失列）
+     */
+    private void upgradeSchema() {
+        String addUsernameColumn = "ALTER TABLE player_routes ADD COLUMN IF NOT EXISTS last_username VARCHAR(16)";
+        String createRouteIndex = "CREATE INDEX IF NOT EXISTS idx_route ON player_routes(route_name)";
+        String createUsernameIndex = "CREATE INDEX IF NOT EXISTS idx_username ON player_routes(last_username)";
+
+        try (Statement stmt = connection.createStatement()) {
+            stmt.execute(addUsernameColumn);
+            stmt.execute(createRouteIndex);
+            stmt.execute(createUsernameIndex);
+            logDebug("数据库结构已升级，确保 last_username 字段和索引存在");
+        } catch (SQLException e) {
+            logger.error("升级数据库表结构失败", e);
         }
     }
     /**
      * 保存玩家路由
      */
-    public void saveRoute(UUID uuid, String routeName) {
+    public boolean saveRoute(UUID uuid, String routeName, String lastUsername) {
         String sql = """
-            MERGE INTO player_routes (uuid, route_name, last_updated) 
+            MERGE INTO player_routes (uuid, route_name, last_username, last_updated) 
             KEY (uuid) 
-            VALUES (?, ?, CURRENT_TIMESTAMP)
+            VALUES (?, ?, ?, CURRENT_TIMESTAMP)
             """;
-        
+
+        String usernameValue = null;
+        if (lastUsername != null) {
+            usernameValue = lastUsername.trim();
+            if (usernameValue.isEmpty()) {
+                usernameValue = null;
+            } else if (usernameValue.length() > 16) {
+                usernameValue = usernameValue.substring(0, 16);
+            }
+        }
+
         try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
             pstmt.setString(1, uuid.toString());
             pstmt.setString(2, routeName);
+            if (usernameValue != null) {
+                pstmt.setString(3, usernameValue);
+            } else {
+                pstmt.setNull(3, Types.VARCHAR);
+            }
             pstmt.executeUpdate();
             
-            logDebug("已保存玩家 {} 的路由: {}", uuid, routeName);
+            logDebug("已保存玩家 {} ({}) 的路由: {}", uuid, usernameValue, routeName);
+            return true;
         } catch (SQLException e) {
             logger.error("保存路由失败", e);
+            return false;
         }
     }
     
@@ -152,6 +194,58 @@ public class DatabaseManager {
         }
         
         return routes;
+    }
+
+    /**
+     * 通过玩家用户名查询 UUID
+     */
+    public Optional<UUID> getUuidByUsername(String username) {
+        if (username == null) {
+            return Optional.empty();
+        }
+
+        String trimmed = username.trim();
+        if (trimmed.isEmpty()) {
+            return Optional.empty();
+        }
+
+        String sql = "SELECT uuid FROM player_routes WHERE LOWER(last_username) = ?";
+
+        try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
+            pstmt.setString(1, trimmed.toLowerCase(Locale.ROOT));
+
+            try (ResultSet rs = pstmt.executeQuery()) {
+                if (rs.next()) {
+                    String uuidStr = rs.getString("uuid");
+                    return Optional.ofNullable(uuidStr).map(UUID::fromString);
+                }
+            }
+        } catch (SQLException e) {
+            logger.error("通过用户名查询玩家 UUID 失败", e);
+        }
+
+        return Optional.empty();
+    }
+
+    /**
+     * 根据 UUID 获取最近一次记录的用户名
+     */
+    public Optional<String> getLastUsername(UUID uuid) {
+        String sql = "SELECT last_username FROM player_routes WHERE uuid = ?";
+
+        try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
+            pstmt.setString(1, uuid.toString());
+
+            try (ResultSet rs = pstmt.executeQuery()) {
+                if (rs.next()) {
+                    return Optional.ofNullable(rs.getString("last_username"));
+                }
+            }
+        } catch (SQLException e) {
+            logger.error("查询玩家 {} 的用户名记录失败", uuid, e);
+        }
+
+        return Optional.empty();
     }
     
     /**
