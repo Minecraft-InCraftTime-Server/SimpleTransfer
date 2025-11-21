@@ -59,7 +59,7 @@ public class SimpleTransfer {
         configManager = new ConfigManager(logger, dataDirectory);
         
         // 初始化玩家连接管理器
-        connectionManager = new PlayerConnectionManager(logger, server, configManager, dataDirectory, this);
+        connectionManager = new PlayerConnectionManager(logger, server, configManager, dataDirectory);
         
         // 初始化延迟监控器
         pingMonitor = new PingMonitor(server, configManager, logger);

@@ -525,7 +525,7 @@ public class MainCommand implements SimpleCommand {
         invocation.source().sendMessage(Component.text(" "));
         
         boolean reloadConfigFile = reloadType.equals("config") || reloadType.equals("all");
-        boolean reloadRulesFile = reloadType.equals("rules") || reloadType.equals("all");
+        boolean reloadRulesFile = reloadType.equals("rules");
         
         // 重新加载配置
         if (reloadConfigFile) {
@@ -544,6 +544,14 @@ public class MainCommand implements SimpleCommand {
                     .append(Component.text("路由规则已重载 (", net.kyori.adventure.text.format.TextColor.color(0xAAFFAA)))
                     .append(Component.text(String.valueOf(configManager.getTransferRules().size()), net.kyori.adventure.text.format.TextColor.color(0xFFDD00)))
                     .append(Component.text(" 条规则)", net.kyori.adventure.text.format.TextColor.color(0xAAFFAA)))
+                    .build());
+        } else if (reloadConfigFile) {
+            invocation.source().sendMessage(Component.text()
+                    .append(Component.text(" ➤ ", net.kyori.adventure.text.format.TextColor.color(0x00DDFF)))
+                    .append(Component.text("路由规则已重载 (", net.kyori.adventure.text.format.TextColor.color(0xAAFFAA)))
+                    .append(Component.text(String.valueOf(configManager.getTransferRules().size()), net.kyori.adventure.text.format.TextColor.color(0xFFDD00)))
+                    .append(Component.text(" 条规则)", net.kyori.adventure.text.format.TextColor.color(0xAAFFAA)))
+                    .append(Component.text(" [随配置重载]", NamedTextColor.GRAY))
                     .build());
         }
         
@@ -878,27 +886,12 @@ public class MainCommand implements SimpleCommand {
                         return;
                 }
 
-                connectionManager.findPlayerUuidByName(targetInput)
-                                .ifPresentOrElse(uuid -> updateOfflineRouteRecord(source, uuid, targetInput, routeName, serverInfo),
-                                                () -> sendAsyncMessage(source, Component.text()
-                                                                .append(Component.text(" ✘ ", NamedTextColor.RED))
-                                                                .append(Component.text("未找到玩家 " + targetInput + " 的历史线路记录，请确认名称是否正确或直接使用 UUID", net.kyori.adventure.text.format.TextColor.color(0xFFAAAA)))
-                                                                .build()));
         connectionManager.findPlayerUuidByName(targetInput)
-                .ifPresentOrElse(uuid -> {
-                    if (connectionManager.isFloodgatePlayer(uuid)) {
-                        sendAsyncMessage(source, Component.text()
-                                .append(Component.text(" ✦ ", NamedTextColor.GOLD))
-                                .append(Component.text("目标玩家通过 Geyser/Floodgate 连接，已跳过 SimpleTransfer 处理", net.kyori.adventure.text.format.TextColor.color(0xFFDD55)))
-                                .build());
-                        return;
-                    }
-
-                    updateOfflineRouteRecord(source, uuid, targetInput, routeName, serverInfo);
-                }, () -> sendAsyncMessage(source, Component.text()
-                        .append(Component.text(" ✘ ", NamedTextColor.RED))
-                        .append(Component.text("未找到玩家 " + targetInput + " 的历史线路记录，请确认名称是否正确或直接使用 UUID", net.kyori.adventure.text.format.TextColor.color(0xFFAAAA)))
-                        .build()));
+                .ifPresentOrElse(uuid -> updateOfflineRouteRecord(source, uuid, targetInput, routeName, serverInfo),
+                        () -> sendAsyncMessage(source, Component.text()
+                                .append(Component.text(" ✘ ", NamedTextColor.RED))
+                                .append(Component.text("未找到玩家 " + targetInput + " 的历史线路记录，请确认名称是否正确或直接使用 UUID", net.kyori.adventure.text.format.TextColor.color(0xFFAAAA)))
+                                .build()));
     }
 
         private void updateOfflineRouteRecord(CommandSource source, UUID targetUuid, String targetName,

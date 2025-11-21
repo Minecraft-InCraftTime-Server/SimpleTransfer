@@ -31,7 +31,6 @@ public class PlayerConnectionManager {
     private final Logger logger;
     private final ProxyServer server;
     private final ConfigManager configManager;
-    private final Object plugin;
     private final DatabaseManager databaseManager;
     private final GeoIPManager geoIPManager;
     
@@ -95,11 +94,10 @@ public class PlayerConnectionManager {
     });
     
     public PlayerConnectionManager(Logger logger, ProxyServer server, ConfigManager configManager, 
-                                   Path dataPath, Object plugin) {
+                                   Path dataPath) {
         this.logger = logger;
         this.server = server;
         this.configManager = configManager;
-        this.plugin = plugin;
         
         // 初始化数据库管理器
         this.databaseManager = new DatabaseManager(logger, dataPath, configManager);
@@ -184,16 +182,13 @@ public class PlayerConnectionManager {
         // 默认启用延迟监控
         pingMonitorEnabled.putIfAbsent(uuid, true);
         
-        // 获取IP信息（异步,仅在第一次连接时检测）
-        if (!ipInfoCache.containsKey(uuid)) {
-            detectIPInfo(player);
-        }
-        
         // 如果玩家没有历史线路记录，尝试从数据库加载
-        if (!lastRoutes.containsKey(uuid)) {
+        boolean hasExistingRoute = lastRoutes.containsKey(uuid);
+        if (!hasExistingRoute) {
             String savedRoute = loadPlayerRoute(uuid);
             if (savedRoute != null) {
                 lastRoutes.put(uuid, savedRoute);
+                hasExistingRoute = true;
                 logDebug("玩家 {} 从数据库加载线路记录: {}", player.getUsername(), savedRoute);
 
                 CompletableFuture.supplyAsync(() -> databaseManager.saveRoute(uuid, savedRoute, player.getUsername()), databaseExecutor)
@@ -201,88 +196,111 @@ public class PlayerConnectionManager {
                             logger.error("更新玩家 {} 的用户名记录时出错", player.getUsername(), e);
                             return false;
                         });
-            } else {
-                // 数据库也没有记录，检测玩家地理位置后设置默认线路
-                setDefaultRouteForNewPlayer(player);
             }
+        }
+
+        // 获取IP信息（异步,仅在第一次连接时检测）
+        if (!ipInfoCache.containsKey(uuid)) {
+            detectIPInfo(player, hasExistingRoute);
+        } else {
+            applyRulesForPlayer(player, hasExistingRoute);
         }
     }
     
     /**
-     * 为新玩家设置默认线路（根据配置文件设置）
+     * 根据规则为玩家分配或覆写线路
+     * @param player 当前玩家
+     * @param hasHistory 是否已经存在历史线路（true 表示允许覆盖已有线路）
      */
-    private void setDefaultRouteForNewPlayer(Player player) {
+    private void applyRulesForPlayer(Player player, boolean hasHistory) {
+        if (!configManager.isRulesEnabled()) {
+            return;
+        }
+
         UUID uuid = player.getUniqueId();
-        
-        // 异步检测完成后设置默认线路
-        server.getScheduler().buildTask(plugin, () -> {
-            IPInfo info = ipInfoCache.get(uuid);
-            
-            if (info == null) {
-                logDebug("玩家 {} IP 信息未就绪，跳过规则匹配", player.getUsername());
-                return;
-            }
-            
-            // 检查是否有历史记录
-            boolean hasHistory = databaseManager.getRoute(uuid) != null;
-            
-            // 获取虚拟主机信息
-            String hostname = player.getVirtualHost()
+        IPInfo info = ipInfoCache.get(uuid);
+
+        if (info == null) {
+            logDebug("玩家 {} IP 信息未就绪，暂不应用路由规则", player.getUsername());
+            return;
+        }
+
+        String hostname = player.getVirtualHost()
                 .map(address -> address.getHostString())
                 .orElse("unknown");
-            
-            // 构建玩家上下文
-            TransferRule.PlayerContext context = new TransferRule.PlayerContext(
-                info.country,          // country: 国家
-                info.province,         // province: 省份
-                info.isp,              // isp: 运营商
-                hasHistory,            // has_history: 是否有历史记录
-                uuid,                  // uuid: 玩家 UUID
-                hostname               // hostname: 虚拟主机名
-            );
-            
-            // 尝试匹配规则
-            List<TransferRule> rules = configManager.getTransferRules();
-            for (TransferRule rule : rules) {
-                if (rule.matches(context)) {
-                    String targetRoute = rule.executeAction();
-                    
-                    if (targetRoute != null) {
-                        // 检查目标线路是否存在
-                        if (configManager.getTransferServers().containsKey(targetRoute)) {
-                            // 检查是否最近连接失败过
-                            if (isServerRecentlyFailed(uuid, targetRoute)) {
-                                logger.warn("玩家 {} 匹配规则 [{}] 但目标线路 {} 最近连接失败，跳过此规则", 
-                                    player.getUsername(), rule.getName(), targetRoute);
-                                continue; // 尝试下一个规则
-                            }
-                            
-                            lastRoutes.put(uuid, targetRoute);
-                            logDebug("玩家 {} 匹配规则 [{}]，分配 {} 线路", 
-                                player.getUsername(), rule.getName(), targetRoute.toUpperCase());
-                            return; // 匹配到规则后立即返回
-                        } else {
-                            logger.warn("规则 [{}] 指定的线路 {} 不存在，玩家 {} 跳过此规则", 
-                                rule.getName(), targetRoute, player.getUsername());
-                        }
-                    } else {
-                        logDebug("玩家 {} 匹配规则 [{}]，跳过自动分配", 
-                            player.getUsername(), rule.getName());
-                        return; // skip 动作也会停止后续规则匹配
-                    }
-                }
+
+        TransferRule.PlayerContext context = new TransferRule.PlayerContext(
+                info.country,
+                info.province,
+                info.isp,
+                hasHistory,
+                uuid,
+                hostname
+        );
+
+        List<TransferRule> rules = configManager.getTransferRules();
+        if (rules.isEmpty()) {
+            return;
+        }
+
+        for (TransferRule rule : rules) {
+            if (!rule.matches(context)) {
+                continue;
             }
-            
-            // 如果没有规则匹配或所有匹配的服务器都失败过，使用安全服务器
+
+            String targetRoute = rule.executeAction();
+
+            if (targetRoute == null) {
+                logDebug("玩家 {} 匹配规则 [{}]，执行 skip 动作", player.getUsername(), rule.getName());
+                return;
+            }
+
+            if (!configManager.getTransferServers().containsKey(targetRoute)) {
+                logger.warn("规则 [{}] 指定的线路 {} 不存在，玩家 {} 跳过此规则", rule.getName(), targetRoute, player.getUsername());
+                continue;
+            }
+
+            if (isServerRecentlyFailed(uuid, targetRoute)) {
+                logger.warn("玩家 {} 匹配规则 [{}] 但目标线路 {} 最近连接失败，跳过此规则", player.getUsername(), rule.getName(), targetRoute);
+                continue;
+            }
+
+            String previousRoute = lastRoutes.get(uuid);
+            if (previousRoute != null && previousRoute.equalsIgnoreCase(targetRoute)) {
+                logDebug("玩家 {} 匹配规则 [{}]，已在线路 {}，无需调整", player.getUsername(), rule.getName(), targetRoute.toUpperCase());
+                return;
+            }
+
+            lastRoutes.put(uuid, targetRoute);
+
+            if (hasHistory && previousRoute != null) {
+                logger.info("玩家 {} 匹配规则 [{}]，线路从 {} 切换为 {}", player.getUsername(), rule.getName(), previousRoute.toUpperCase(), targetRoute.toUpperCase());
+            } else {
+                logDebug("玩家 {} 匹配规则 [{}]，分配 {} 线路", player.getUsername(), rule.getName(), targetRoute.toUpperCase());
+            }
+
+            CompletableFuture.supplyAsync(() -> databaseManager.saveRoute(uuid, targetRoute, player.getUsername()), databaseExecutor)
+                    .thenAccept(saved -> {
+                        if (!saved) {
+                            logger.warn("保存玩家 {} 的线路 {} 时失败", player.getUsername(), targetRoute);
+                        }
+                    })
+                    .exceptionally(e -> {
+                        logger.error("保存玩家 {} 的线路记录时发生异常", player.getUsername(), e);
+                        return null;
+                    });
+            return;
+        }
+
+        if (!hasHistory) {
             if (configManager.isTransferTimeoutProtectionEnabled()) {
                 String safeServer = getSafeServer(uuid);
                 logDebug("玩家 {} 未匹配任何有效规则，使用安全服务器: {}", player.getUsername(), safeServer);
                 lastRoutes.put(uuid, safeServer);
             } else {
-                // 如果没有规则匹配，不自动分配线路（由玩家手动选择）
                 logDebug("玩家 {} 未匹配任何规则，不自动分配线路", player.getUsername());
             }
-        }).delay(1, TimeUnit.SECONDS).schedule();
+        }
     }
     
     /**
@@ -462,7 +480,7 @@ public class PlayerConnectionManager {
         String displayName = targetDisplayName != null ? targetDisplayName : targetUuid.toString();
         String operatorName = operatorDisplayName != null ? operatorDisplayName : "未知操作源";
 
-        logger.info("管理员 {} 将玩家 {} ({}) 的线路记录更新为 {}", operatorName, displayName, targetUuid, routeName);
+        logDebug("管理员 {} 将玩家 {} ({}) 的线路记录更新为 {}", operatorName, displayName, targetUuid, routeName);
 
         return CompletableFuture.supplyAsync(() -> databaseManager.saveRoute(targetUuid, routeName, targetDisplayName), databaseExecutor)
                 .thenApply(saved -> {
@@ -936,7 +954,7 @@ public class PlayerConnectionManager {
     /**
      * 检测IP信息
      */
-    private void detectIPInfo(Player player) {
+    private void detectIPInfo(Player player, boolean hasExistingRoute) {
         UUID uuid = player.getUniqueId();
         
         try {
@@ -979,6 +997,8 @@ public class PlayerConnectionManager {
             
             logDebug("IP地理位置 {} → {} - {} [{}]", 
                 player.getUsername(), location.toString(), info.isp, ip);
+
+            applyRulesForPlayer(player, hasExistingRoute);
             
         } catch (Exception e) {
             logger.error("IP检测失败 {}: {}", player.getUsername(), e.getMessage());
