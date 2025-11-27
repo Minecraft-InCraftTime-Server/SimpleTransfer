@@ -5,7 +5,7 @@
 
     <groupId>ict.minesunshineone</groupId>
     <artifactId>simpletransfer</artifactId>
-    <version>1.5</version>
+    <version>1.6</version>
     <packaging>jar</packaging>
 
     <name>SimpleTransfer</name>
