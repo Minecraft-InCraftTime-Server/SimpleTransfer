@@ -232,6 +232,28 @@ public class PlayerConnectionManager {
     }
 
     /**
+     * 标记玩家正在转移中（防止重复触发）
+     * @return true 如果成功标记（之前没有在转移中），false 如果已经在转移中
+     */
+    public boolean markTransferInProgress(UUID uuid) {
+        return sessionManager.markTransferInProgress(uuid);
+    }
+
+    /**
+     * 清除玩家转移中标记
+     */
+    public void clearTransferInProgress(UUID uuid) {
+        sessionManager.clearTransferInProgress(uuid);
+    }
+
+    /**
+     * 检查玩家是否正在转移中
+     */
+    public boolean isTransferInProgress(UUID uuid) {
+        return sessionManager.isTransferInProgress(uuid);
+    }
+
+    /**
      * 添加待发送消息（转移后发送）
      */
     public void addPendingMessage(UUID uuid, Component message) {
@@ -340,11 +362,19 @@ public class PlayerConnectionManager {
      * 管理员命令: 手动转移玩家线路
      */
     public void adminTransferPlayer(Player player, String routeName, ServerInfo serverInfo) {
+        UUID uuid = player.getUniqueId();
+
+        // 检查是否已在转移中（防止重复触发）
+        if (!markTransferInProgress(uuid)) {
+            logDebug("玩家 {} 正在转移中，跳过重复转移请求", player.getUsername());
+            return;
+        }
+
         // 记录线路（立即更新内存）
         recordRoute(player, routeName);
 
         // 标记为手动转移（避免自动转移重复提示）
-        markManualTransferThisSession(player.getUniqueId());
+        markManualTransferThisSession(uuid);
 
         try {
             // 使用目标主机:端口进行转移（与自动转移逻辑一致）
@@ -358,18 +388,19 @@ public class PlayerConnectionManager {
                         .append(Component.text("目标线路解析失败，请检查配置或主机名是否可达",
                                 net.kyori.adventure.text.format.TextColor.color(0xFFAAAA)))
                         .build());
+                clearTransferInProgress(uuid);
                 return;
             }
 
             // 在玩家重连后显示的提示（与 TransferCommand 保持一致）
-            addPendingMessage(player.getUniqueId(), Component.text(" "));
-            addPendingMessage(player.getUniqueId(), Component.text()
+            addPendingMessage(uuid, Component.text(" "));
+            addPendingMessage(uuid, Component.text()
                     .append(Component.text(" ➤ ", net.kyori.adventure.text.format.TextColor.color(0x00DDFF)))
                     .append(Component.text("已切换到线路: ", NamedTextColor.WHITE))
                     .append(Component.text(serverInfo.getDescription(),
                             net.kyori.adventure.text.format.TextColor.color(0x00FF88)))
                     .build());
-            addPendingMessage(player.getUniqueId(), Component.text()
+            addPendingMessage(uuid, Component.text()
                     .append(Component.text(" ➤ ", net.kyori.adventure.text.format.TextColor.color(0x00DDFF)))
                     .append(Component.text("您当前在: ", net.kyori.adventure.text.format.TextColor.color(0xAAAAAA)))
                     .append(Component.text("[" + routeName.toUpperCase() + "] ",
@@ -377,12 +408,14 @@ public class PlayerConnectionManager {
                     .append(Component.text(serverInfo.getDescription(),
                             net.kyori.adventure.text.format.TextColor.color(0xAAFFFF)))
                     .build());
-            addPendingMessage(player.getUniqueId(), Component.text(" "));
+            addPendingMessage(uuid, Component.text(" "));
 
             // 执行实际转移
             player.transferToHost(targetAddress);
 
             logDebug("管理员手动转移玩家 {} 到线路 {}", player.getUsername(), routeName);
+
+            // 注意：转移成功后不清除标记，玩家断开时会自动清除
 
         } catch (IllegalArgumentException e) {
             // Transfer 协议不被客户端支持或参数错误
@@ -392,6 +425,7 @@ public class PlayerConnectionManager {
                     .append(Component.text("线路切换失败，客户端可能不支持 Transfer 协议",
                             net.kyori.adventure.text.format.TextColor.color(0xFFAAAA)))
                     .build());
+            clearTransferInProgress(uuid);
         } catch (Exception e) {
             logger.error("管理员手动转移玩家 {} 到 {} 时发生错误", player.getUsername(), routeName, e);
             player.sendMessage(Component.text()
@@ -399,6 +433,7 @@ public class PlayerConnectionManager {
                     .append(Component.text("转移失败: " + e.getMessage(),
                             net.kyori.adventure.text.format.TextColor.color(0xFFAAAA)))
                     .build());
+            clearTransferInProgress(uuid);
         }
     }
 

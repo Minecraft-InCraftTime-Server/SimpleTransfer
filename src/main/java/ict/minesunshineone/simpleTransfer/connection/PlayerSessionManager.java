@@ -36,6 +36,9 @@ public class PlayerSessionManager {
     // 本次登录已手动转发的玩家（用于避免自动转移重复提示）
     private final Set<UUID> manualTransferThisSession = ConcurrentHashMap.newKeySet();
 
+    // 正在转移中的玩家（防止重复触发转移）
+    private final Set<UUID> transferInProgress = ConcurrentHashMap.newKeySet();
+
     // 自动转移冷却时间
     private static final long AUTO_TRANSFER_COOLDOWN = 10000; // 10秒
 
@@ -79,6 +82,7 @@ public class PlayerSessionManager {
         // 清理缓存
         pendingMessages.remove(uuid);
         manualTransferThisSession.remove(uuid);
+        transferInProgress.remove(uuid);
 
         // 清理服务器失败记录
         failureTracker.cleanupFailureRecords(uuid);
@@ -94,6 +98,28 @@ public class PlayerSessionManager {
         manualTransferThisSession.add(uuid);
         // 手动转发时也记录冷却时间，防止多次重连时重复自动转移
         lastAutoTransferTime.put(uuid, System.currentTimeMillis());
+    }
+
+    /**
+     * 标记玩家正在转移中（防止重复触发）
+     * @return true 如果成功标记（之前没有在转移中），false 如果已经在转移中
+     */
+    public boolean markTransferInProgress(UUID uuid) {
+        return transferInProgress.add(uuid);
+    }
+
+    /**
+     * 清除玩家转移中标记
+     */
+    public void clearTransferInProgress(UUID uuid) {
+        transferInProgress.remove(uuid);
+    }
+
+    /**
+     * 检查玩家是否正在转移中
+     */
+    public boolean isTransferInProgress(UUID uuid) {
+        return transferInProgress.contains(uuid);
     }
 
     /**
@@ -139,6 +165,12 @@ public class PlayerSessionManager {
 
         // Floodgate 玩家不自动转移
         if (ipDetector.isFloodgatePlayer(uuid)) {
+            return false;
+        }
+
+        // 检查是否正在转移中（防止重复触发）
+        if (isTransferInProgress(uuid)) {
+            logDebug("玩家 {} 正在转移中，跳过自动转移检查", player.getUsername());
             return false;
         }
 

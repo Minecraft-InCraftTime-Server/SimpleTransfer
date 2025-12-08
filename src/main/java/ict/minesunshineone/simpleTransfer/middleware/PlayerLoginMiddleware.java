@@ -175,8 +175,24 @@ public class PlayerLoginMiddleware {
         if (connectionManager.shouldAutoTransferToHistory(player)) {
             String historyRoute = connectionManager.getHistoryRoute(uuid);
             if (historyRoute != null) {
-                playerStates.put(uuid, LoginState.TRANSFER_PREPARED);
-                return executeTransfer(player, historyRoute, "历史线路");
+                // 验证历史线路是否仍然存在
+                if (configManager.getTransferServers().containsKey(historyRoute)) {
+                    playerStates.put(uuid, LoginState.TRANSFER_PREPARED);
+                    return executeTransfer(player, historyRoute, "历史线路");
+                } else {
+                    // 历史线路不存在（可能是线路名称被修改了）
+                    String fallback = configManager.getFallbackServer();
+                    if (configManager.isTransferTimeoutProtectionEnabled() && fallback != null
+                            && configManager.getTransferServers().containsKey(fallback)) {
+                        logger.warn("玩家 {} 的历史线路 {} 已不存在，使用备用线路 {}",
+                                player.getUsername(), historyRoute, fallback);
+                        playerStates.put(uuid, LoginState.TRANSFER_PREPARED);
+                        return executeTransfer(player, fallback, "历史线路(备用)");
+                    } else {
+                        logger.warn("玩家 {} 的历史线路 {} 已不存在，需手动选择线路",
+                                player.getUsername(), historyRoute);
+                    }
+                }
             }
         }
 
@@ -304,19 +320,29 @@ public class PlayerLoginMiddleware {
                 }
 
                 // transfer动作
+                String targetRoute = action;
                 if (!configManager.getTransferServers().containsKey(action)) {
-                    logger.warn("规则 [{}] 指定的线路 {} 不存在，玩家 {} 跳过此规则",
-                            rule.getName(), action, player.getUsername());
-                    continue;
+                    // 线路不存在时，使用 fallback_server 作为备用
+                    String fallback = configManager.getFallbackServer();
+                    if (configManager.isTransferTimeoutProtectionEnabled() && fallback != null
+                            && configManager.getTransferServers().containsKey(fallback)) {
+                        logger.warn("规则 [{}] 指定的线路 {} 不存在，使用备用线路 {} (玩家: {})",
+                                rule.getName(), action, fallback, player.getUsername());
+                        targetRoute = fallback;
+                    } else {
+                        logger.warn("规则 [{}] 指定的线路 {} 不存在，备用线路也不可用，跳过此规则 (玩家: {})",
+                                rule.getName(), action, player.getUsername());
+                        continue;
+                    }
                 }
 
                 logger.info("玩家 {} 匹配规则 [{}]，分配线路: {}",
-                        player.getUsername(), rule.getName(), action);
+                        player.getUsername(), rule.getName(), targetRoute);
 
                 // 记录线路
-                connectionManager.recordRoute(player, action);
+                connectionManager.recordRoute(player, targetRoute);
 
-                return LoginResult.transfer(action);
+                return LoginResult.transfer(targetRoute);
             }
         }
 
@@ -340,9 +366,36 @@ public class PlayerLoginMiddleware {
             return LoginResult.completed();
         }
 
+        // 检查是否正在转移中（防止重复触发）
+        if (connectionManager.isTransferInProgress(uuid)) {
+            logDebug("玩家 {} 正在转移中，跳过重复转移请求", player.getUsername());
+            return LoginResult.completed();
+        }
+
         ServerInfo serverInfo = configManager.getTransferServers().get(routeName);
+        String actualRouteName = routeName;
+
+        // 线路不存在时，尝试使用 fallback_server
         if (serverInfo == null) {
-            logger.warn("线路 {} 不存在，取消转移", routeName);
+            String fallback = configManager.getFallbackServer();
+            if (configManager.isTransferTimeoutProtectionEnabled() && fallback != null) {
+                serverInfo = configManager.getTransferServers().get(fallback);
+                if (serverInfo != null) {
+                    logger.warn("线路 {} 不存在，使用备用线路 {} (来源: {})",
+                            routeName, fallback, source);
+                    actualRouteName = fallback;
+                }
+            }
+
+            if (serverInfo == null) {
+                logger.warn("线路 {} 不存在且无可用备用线路，取消转移", routeName);
+                return LoginResult.completed();
+            }
+        }
+
+        // 标记为转移中
+        if (!connectionManager.markTransferInProgress(uuid)) {
+            logDebug("玩家 {} 正在转移中，跳过重复转移请求", player.getUsername());
             return LoginResult.completed();
         }
 
@@ -359,7 +412,7 @@ public class PlayerLoginMiddleware {
             logDebug("已记录玩家 {} 的转移冷却时间，防止重连后循环转移", player.getUsername());
             // ========================================================
 
-            logDebug("准备转移玩家 {} 到线路 {} (来源: {})", player.getUsername(), routeName, source);
+            logDebug("准备转移玩家 {} 到线路 {} (来源: {})", player.getUsername(), actualRouteName, source);
 
             // 执行转移（这会触发disconnect和reconnect）
             java.net.InetSocketAddress targetAddress = new java.net.InetSocketAddress(
@@ -370,16 +423,16 @@ public class PlayerLoginMiddleware {
             int currentPort = player.getVirtualHost().map(java.net.InetSocketAddress::getPort).orElse(-1);
 
             if (serverInfo.getHost().equalsIgnoreCase(currentHost) && serverInfo.getPort() == currentPort) {
-                logger.info("玩家 {} 已经连接到线路 {} ({}:{}), 跳过转移", 
-                        player.getUsername(), routeName, currentHost, currentPort);
-                
+                logger.info("玩家 {} 已经连接到线路 {} ({}:{}), 跳过转移",
+                        player.getUsername(), actualRouteName, currentHost, currentPort);
+
                 // 仍然返回 transfer 结果，以便正确记录线路信息
                 // 但不执行实际的 transferToHost
-                return LoginResult.transfer(routeName);
+                return LoginResult.transfer(actualRouteName);
             }
 
             if (targetAddress.isUnresolved()) {
-                logger.error("转移到线路 {} 失败: DNS解析失败 (主机: {})", routeName, serverInfo.getHost());
+                logger.error("转移到线路 {} 失败: DNS解析失败 (主机: {})", actualRouteName, serverInfo.getHost());
                 playerStates.put(uuid, LoginState.COMPLETED);
                 return LoginResult.completed();
             }
@@ -397,15 +450,17 @@ public class PlayerLoginMiddleware {
             }
 
             // 返回transfer结果（状态会在ServerConnectedEvent中更新为COMPLETED）
-            return LoginResult.transfer(routeName);
+            return LoginResult.transfer(actualRouteName);
 
         } catch (IllegalArgumentException e) {
             logger.error("玩家 {} 转移失败 (版本不支持): {}", player.getUsername(), e.getMessage());
             playerStates.put(uuid, LoginState.COMPLETED);
+            connectionManager.clearTransferInProgress(uuid);
             return LoginResult.completed();
         } catch (Exception e) {
             logger.error("转移玩家 {} 失败: {}", player.getUsername(), e.getMessage(), e);
             playerStates.put(uuid, LoginState.COMPLETED);
+            connectionManager.clearTransferInProgress(uuid);
             return LoginResult.completed();
         }
     }

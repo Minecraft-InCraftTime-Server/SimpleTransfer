@@ -95,15 +95,19 @@ public class PlayerRouteManager {
 
     /**
      * 更新离线玩家的线路记录
+     * 注意：只写入数据库，不更新内存缓存
+     * 这样可以避免内存状态与数据库不一致的问题
+     * 玩家下次登录时会从数据库加载最新记录
      */
     public CompletableFuture<Boolean> updateOfflineRoute(UUID targetUuid, String routeName,
             String targetDisplayName, String operatorDisplayName) {
-        lastRoutes.put(targetUuid, routeName);
+        // 注意：不再写入 lastRoutes 内存缓存
+        // 离线玩家的线路更新只写入数据库，避免内存与数据库状态不一致
 
         String displayName = targetDisplayName != null ? targetDisplayName : targetUuid.toString();
         String operatorName = operatorDisplayName != null ? operatorDisplayName : "未知操作源";
 
-        logDebug("管理员 {} 将玩家 {} ({}) 的线路记录更新为 {}", operatorName, displayName, targetUuid, routeName);
+        logDebug("管理员 {} 将离线玩家 {} ({}) 的线路记录更新为 {}", operatorName, displayName, targetUuid, routeName);
 
         return CompletableFuture
                 .supplyAsync(() -> databaseManager.saveRoute(targetUuid, routeName, targetDisplayName),

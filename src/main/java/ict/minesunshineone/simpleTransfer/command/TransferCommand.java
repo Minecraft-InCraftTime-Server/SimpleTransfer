@@ -38,6 +38,15 @@ public class TransferCommand implements SimpleCommand {
             return;
         }
 
+        // 检查是否正在转移中（防止重复触发）
+        if (connectionManager.isTransferInProgress(player.getUniqueId())) {
+            player.sendMessage(Component.text()
+                    .append(Component.text(" ➤ ", net.kyori.adventure.text.format.TextColor.color(0x00DDFF)))
+                    .append(Component.text("正在切换线路中，请稍候...", net.kyori.adventure.text.format.TextColor.color(0xFFFFAA)))
+                    .build());
+            return;
+        }
+
         // 检查客户端版本是否支持转移
         if (!connectionManager.isPlayerVersionSupported(player)) {
             player.sendMessage(Component.text(" "));
@@ -52,6 +61,15 @@ public class TransferCommand implements SimpleCommand {
                             net.kyori.adventure.text.format.TextColor.color(0xFFFFAA)))
                     .build());
             player.sendMessage(Component.text(" "));
+            return;
+        }
+
+        // 标记为转移中
+        if (!connectionManager.markTransferInProgress(player.getUniqueId())) {
+            player.sendMessage(Component.text()
+                    .append(Component.text(" ➤ ", net.kyori.adventure.text.format.TextColor.color(0x00DDFF)))
+                    .append(Component.text("正在切换线路中，请稍候...", net.kyori.adventure.text.format.TextColor.color(0xFFFFAA)))
+                    .build());
             return;
         }
 
@@ -165,6 +183,7 @@ public class TransferCommand implements SimpleCommand {
                     .append(Component.text("线路切换失败，客户端版本不支持", NamedTextColor.RED))
                     .build());
             logger.error("玩家 {} Transfer 失败 (IllegalArgumentException): {}", player.getUsername(), e.getMessage(), e);
+            connectionManager.clearTransferInProgress(player.getUniqueId());
         } catch (Exception e) {
             // 其他错误（网络问题、DNS解析失败等）
             player.sendMessage(Component.text()
@@ -177,6 +196,7 @@ public class TransferCommand implements SimpleCommand {
                     .append(Component.text("请稍后重试或联系管理员", net.kyori.adventure.text.format.TextColor.color(0xFFAAAA)))
                     .build());
             logger.error("玩家 {} 切换到 {} 失败: {}", player.getUsername(), routeName, e.getMessage(), e);
+            connectionManager.clearTransferInProgress(player.getUniqueId());
         }
     }
 
