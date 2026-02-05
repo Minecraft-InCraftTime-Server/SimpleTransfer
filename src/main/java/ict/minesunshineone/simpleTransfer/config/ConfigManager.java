@@ -395,6 +395,21 @@ public class ConfigManager {
     }
 
     public String getFallbackServer() {
+        // 解析格式: "groupName.serverName" (例如 "default.bgp")
+        // 返回实际的服务器名称 (例如 "bgp")
+        if (fallbackServer == null || fallbackServer.isEmpty()) {
+            return null;
+        }
+        
+        // 如果包含点号，说明是 "group.server" 格式，提取服务器名
+        if (fallbackServer.contains(".")) {
+            String[] parts = fallbackServer.split("\\.", 2);
+            if (parts.length == 2) {
+                return parts[1]; // 返回服务器名称部分（例如 "bgp"）
+            }
+        }
+        
+        // 如果不包含点号，直接返回（向后兼容旧配置）
         return fallbackServer;
     }
 

@@ -426,9 +426,8 @@ public class PlayerLoginMiddleware {
                 logger.info("玩家 {} 已经连接到线路 {} ({}:{}), 跳过转移",
                         player.getUsername(), actualRouteName, currentHost, currentPort);
 
-                // 仍然返回 transfer 结果，以便正确记录线路信息
-                // 但不执行实际的 transferToHost
-                return LoginResult.transfer(actualRouteName);
+                // 玩家已经在目标线路，直接标记为完成
+                return LoginResult.completed();
             }
 
             if (targetAddress.isUnresolved()) {
@@ -468,15 +467,26 @@ public class PlayerLoginMiddleware {
     /**
      * 当玩家成功连接到服务器时调用（由ServerConnectedEvent触发）
      * 用于完成TRANSFERRING状态
+     * 
+     * @return true 如果刚刚完成了转移流程（状态从TRANSFERRING变为COMPLETED）
      */
-    public void onServerConnected(UUID uuid) {
+    public boolean onServerConnected(UUID uuid) {
         LoginState state = playerStates.get(uuid);
         if (state == LoginState.TRANSFERRING) {
             // 转移完成
             playerStates.put(uuid, LoginState.COMPLETED);
             // 清理Future
             loginFutures.remove(uuid);
+            return true;
         }
+        return false;
+    }
+
+    /**
+     * 手动清理玩家状态
+     */
+    public void removePlayerState(UUID uuid) {
+        playerStates.remove(uuid);
     }
 
     /**

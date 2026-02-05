@@ -251,7 +251,12 @@ public class SimpleTransfer {
         String serverName = server.getServerInfo().getName();
 
         // 通知中间层：玩家成功连接到服务器
-        loginMiddleware.onServerConnected(playerUuid);
+        if (loginMiddleware.onServerConnected(playerUuid)) {
+            // 登录/转移流程完成，显示欢迎消息
+            showWelcomeMessageIfNeeded(player);
+            // 清理中间层状态
+            loginMiddleware.removePlayerState(playerUuid);
+        }
 
         // 超时保护：成功连接到服务器后，清理该服务器的失败记录
         if (configManager.isTransferTimeoutProtectionEnabled()) {
@@ -308,16 +313,21 @@ public class SimpleTransfer {
                             .append(Component.text(safeServer, NamedTextColor.GREEN))
                             .build());
 
-                    // 使用 KickedFromServerEvent 的结果重定向功能
-                    server.getServer(serverInfo.getHost())
-                            .ifPresent(registeredServer -> {
-                                event.setResult(KickedFromServerEvent.RedirectPlayer.create(registeredServer));
+                    // 使用插件 config.conf 中的服务器配置，不依赖 velocity.toml
+                    // 动态创建或获取 RegisteredServer
+                    com.velocitypowered.api.proxy.server.ServerInfo velocityServerInfo = new com.velocitypowered.api.proxy.server.ServerInfo(
+                            safeServer,
+                            new java.net.InetSocketAddress(serverInfo.getHost(), serverInfo.getPort()));
 
-                                if (configManager.isDebugMode()) {
-                                    logger.info("[超时保护] 已将玩家 {} 重定向到安全服务器 {}",
-                                            player.getUsername(), safeServer);
-                                }
-                            });
+                    RegisteredServer registeredServer = server.getServer(safeServer)
+                            .orElseGet(() -> server.createRawRegisteredServer(velocityServerInfo));
+
+                    event.setResult(KickedFromServerEvent.RedirectPlayer.create(registeredServer));
+
+                    if (configManager.isDebugMode()) {
+                        logger.info("[超时保护] 已将玩家 {} 重定向到安全服务器 {} ({}:{})",
+                                player.getUsername(), safeServer, serverInfo.getHost(), serverInfo.getPort());
+                    }
                 }
             }
         }
