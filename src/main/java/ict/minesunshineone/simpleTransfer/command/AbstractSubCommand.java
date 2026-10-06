@@ -4,6 +4,7 @@ import com.velocitypowered.api.command.CommandSource;
 
 import ict.minesunshineone.simpleTransfer.config.ConfigManager;
 import ict.minesunshineone.simpleTransfer.connection.PlayerConnectionManager;
+import ict.minesunshineone.simpleTransfer.message.Messages;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextColor;
@@ -58,20 +59,14 @@ public abstract class AbstractSubCommand implements SubCommand {
      * 发送错误消息
      */
     protected void sendError(CommandSource source, String message) {
-        source.sendMessage(Component.text()
-                .append(Component.text(" ✘ ", NamedTextColor.RED))
-                .append(Component.text(message, COLOR_ERROR))
-                .build());
+        Messages.send(source, message, COLOR_ERROR);
     }
 
     /**
      * 发送成功消息
      */
     protected void sendSuccess(CommandSource source, String message) {
-        source.sendMessage(Component.text()
-                .append(Component.text(" ✓ ", NamedTextColor.GREEN))
-                .append(Component.text(message, COLOR_SUCCESS))
-                .build());
+        Messages.send(source, message, Messages.SUCCESS);
     }
 
     /**

@@ -11,6 +11,8 @@ import ict.minesunshineone.simpleTransfer.SimpleTransfer;
 import ict.minesunshineone.simpleTransfer.command.AbstractSubCommand;
 import ict.minesunshineone.simpleTransfer.config.ConfigManager;
 import ict.minesunshineone.simpleTransfer.connection.PlayerConnectionManager;
+import ict.minesunshineone.simpleTransfer.connection.TransferService;
+import ict.minesunshineone.simpleTransfer.message.Messages;
 import ict.minesunshineone.simpleTransfer.model.ServerInfo;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -121,34 +123,12 @@ public class AdminTransferSubCommand extends AbstractSubCommand {
 
     private void handleOnlinePlayerTransfer(CommandSource source, Player onlinePlayer,
             String routeName, ServerInfo serverInfo) {
-        // 若在线玩家为 Geyser/Floodgate（Bedrock）连接，则跳过处理
-        if (connectionManager.isFloodgatePlayer(onlinePlayer.getUniqueId())) {
-            source.sendMessage(Component.text()
-                    .append(Component.text(" ✦ ", NamedTextColor.GOLD))
-                    .append(Component.text("目标玩家通过 Geyser/Floodgate 连接，已跳过 SimpleTransfer 处理",
-                            COLOR_WARNING))
-                    .build());
-            return;
+        TransferService.Result result = connectionManager.adminTransferPlayer(onlinePlayer, routeName, serverInfo);
+        if (result == TransferService.Result.SUBMITTED) {
+            sendSuccess(source, "已向 " + onlinePlayer.getUsername() + " 提交「" + serverInfo.getDisplayName() + "」切换请求。");
+        } else {
+            sendError(source, Messages.transferResult(result));
         }
-
-        sendEmpty(source);
-        source.sendMessage(Component.text()
-                .append(Component.text("正在将玩家 ", NamedTextColor.WHITE))
-                .append(Component.text(onlinePlayer.getUsername(), COLOR_SUCCESS))
-                .append(Component.text(" 转移到线路 ", NamedTextColor.WHITE))
-                .append(Component.text("[" + routeName.toUpperCase() + "]", COLOR_PRIMARY))
-                .append(Component.text("...", NamedTextColor.WHITE))
-                .build());
-        sendEmpty(source);
-
-        onlinePlayer.sendMessage(Component.text(" "));
-        onlinePlayer.sendMessage(Component.text()
-                .append(Component.text("管理员正在将您转移到线路 ", NamedTextColor.WHITE))
-                .append(Component.text("[" + serverInfo.getDisplayName() + "]", COLOR_PRIMARY))
-                .build());
-        onlinePlayer.sendMessage(Component.text(" "));
-
-        connectionManager.adminTransferPlayer(onlinePlayer, routeName, serverInfo);
     }
 
     private void handleOfflinePlayerTransfer(CommandSource source, String targetInput,

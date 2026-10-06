@@ -22,8 +22,8 @@ public class TransferRule {
             Logger logger, boolean debugMode) {
         this.enabled = enabled;
         this.name = name;
-        this.conditions = conditions;
-        this.action = action;
+        this.conditions = Map.copyOf(conditions);
+        this.action = Map.copyOf(action);
         this.logger = logger;
         this.debugMode = debugMode;
     }
@@ -125,14 +125,14 @@ public class TransferRule {
         // 如果模式中包含端口，则直接匹配 host:port
         if (pattern.contains(":")) {
             String actualFull = actualHost + ":" + actualPort;
-            return pattern.equals(actualFull);
+            return pattern.trim().equalsIgnoreCase(actualFull);
         }
 
         // 如果模式中不包含端口，默认视为 25565
         // 即 pattern "example.com" 等价于 "example.com:25565"
         String patternWithDefaultPort = pattern + ":25565";
         String actualFull = actualHost + ":" + actualPort;
-        return patternWithDefaultPort.equals(actualFull);
+        return patternWithDefaultPort.trim().equalsIgnoreCase(actualFull);
     }
 
     /**

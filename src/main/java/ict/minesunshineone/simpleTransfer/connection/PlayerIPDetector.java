@@ -101,17 +101,18 @@ public class PlayerIPDetector {
             IPInfo info = new IPInfo();
 
             // 获取详细地理位置信息（包括国家、省份、城市、运营商）
-            String countryCode = geoIPManager.getCountryCode(address);
-            String countryName = geoIPManager.getCountryName(address);
-            String province = geoIPManager.getProvince(address);
-            String city = geoIPManager.getCity(address);
-            String isp = geoIPManager.getISP(address);
+            GeoIPManager.Location locationInfo = geoIPManager.lookup(address);
+            String countryName = locationInfo == null ? null : locationInfo.country();
+            String countryCode = "中国".equals(countryName) ? "CN" : countryName;
+            String province = locationInfo == null ? null : locationInfo.province();
+            String city = locationInfo == null ? null : locationInfo.city();
+            String isp = locationInfo == null ? null : locationInfo.isp();
 
             // 设置国家信息
             if (countryName != null) {
                 info.country = countryName;
             } else {
-                info.country = "未知";
+                info.country = null;
             }
 
             // 设置省份和城市
@@ -119,15 +120,18 @@ public class PlayerIPDetector {
             info.city = city;
 
             // 设置运营商信息（优先使用 ip2region 的 ISP 信息）
-            info.isp = detectISP(ip, countryCode, isp);
+            info.isp = address.isSiteLocalAddress() || address.isLoopbackAddress()
+                    ? "局域网" : detectISP(countryCode, isp);
 
             // 标记是否为海外玩家（用于延迟监控豁免）
-            info.isForeign = !"CN".equals(countryCode);
+            info.isForeign = countryCode != null && !"CN".equals(countryCode);
 
-            ipInfoCache.put(uuid, info);
+            if (player.isActive()) {
+                ipInfoCache.put(uuid, info);
+            }
 
             // 记录详细日志（DEBUG级别）
-            StringBuilder location = new StringBuilder(info.country);
+            StringBuilder location = new StringBuilder(info.country == null ? "未知" : info.country);
             if (province != null)
                 location.append(" ").append(province);
             if (city != null)
@@ -144,13 +148,13 @@ public class PlayerIPDetector {
     /**
      * 检测运营商（基于 ip2region 数据库）
      */
-    private String detectISP(String ip, String countryCode, String ispFromDB) {
+    private String detectISP(String countryCode, String ispFromDB) {
         // 局域网 IP
-        if (ip.startsWith("10.") || ip.startsWith("192.168.") || ip.startsWith("172.")) {
-            return "局域网";
-        }
 
         // 如果不是中国大陆，返回海外
+        if (countryCode == null) {
+            return "未知运营商";
+        }
         if (!"CN".equals(countryCode)) {
             return "海外";
         }
@@ -161,13 +165,6 @@ public class PlayerIPDetector {
         }
 
         return "未知运营商";
-    }
-
-    /**
-     * 检查IP信息是否就绪
-     */
-    public boolean isIPInfoReady(UUID uuid) {
-        return ipInfoCache.containsKey(uuid);
     }
 
     /**

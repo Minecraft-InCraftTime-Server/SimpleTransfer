@@ -2,64 +2,73 @@ package ict.minesunshineone.simpleTransfer.monitor;
 
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ProxyServer;
+import com.velocitypowered.api.scheduler.ScheduledTask;
 import ict.minesunshineone.simpleTransfer.config.ConfigManager;
 import ict.minesunshineone.simpleTransfer.connection.PlayerConnectionManager;
 import org.slf4j.Logger;
 
-import java.util.HashMap;
-import java.util.Map;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.TimeUnit;
 
-public class PingMonitor {
-    
+public final class PingMonitor {
     private final ProxyServer server;
-    private ConfigManager configManager;
+    private final ConfigManager config;
     private final Logger logger;
-    private PlayerConnectionManager connectionManager;
+    private PlayerConnectionManager connections;
+    private ScheduledTask monitorTask;
+    private final ConcurrentLinkedQueue<ScheduledTask> batches = new ConcurrentLinkedQueue<>();
 
-    public PingMonitor(ProxyServer server, ConfigManager configManager, Logger logger) {
+    public PingMonitor(ProxyServer server, ConfigManager config, Logger logger) {
         this.server = server;
-        this.configManager = configManager;
+        this.config = config;
         this.logger = logger;
     }
-    
-    /**
-     * 设置连接管理器（用于延迟记录）
-     */
-    public void setConnectionManager(PlayerConnectionManager connectionManager) {
-        this.connectionManager = connectionManager;
+
+    public void setConnectionManager(PlayerConnectionManager connections) {
+        this.connections = connections;
     }
-    
-    /**
-     * 更新配置管理器引用（用于热重载）
-     */
-    public void updateConfig(ConfigManager newConfigManager) {
-        this.configManager = newConfigManager;
-        logger.info("PingMonitor 配置已更新");
+
+    public synchronized void start(Object plugin) {
+        if (monitorTask != null) {
+            monitorTask.cancel();
+        }
+        batches.forEach(ScheduledTask::cancel);
+        batches.clear();
+        int interval = config.getCheckInterval();
+        monitorTask = server.getScheduler().buildTask(plugin, () -> {
+            batches.clear();
+            if (!config.isPingMonitorEnabled()) {
+                return;
+            }
+            List<Player> players = new ArrayList<>(server.getAllPlayers());
+            int batchSize = players.size() <= 100 ? 50 : players.size() <= 500 ? 100 : 200;
+            int batchCount = (players.size() + batchSize - 1) / batchSize;
+            for (int batchIndex = 0; batchIndex < batchCount; batchIndex++) {
+                List<Player> batch = List.copyOf(players.subList(batchIndex * batchSize,
+                        Math.min((batchIndex + 1) * batchSize, players.size())));
+                long delay = batchIndex * interval * 1000L / batchCount;
+                batches.add(server.getScheduler().buildTask(plugin, () -> {
+                    for (Player player : batch) {
+                        if (!player.isActive()) {
+                            continue;
+                        }
+                        try {
+                            checkPlayerPing(player);
+                        } catch (Exception exception) {
+                            logger.error("检查玩家 {} 延迟失败", player.getUsername(), exception);
+                        }
+                    }
+                }).delay(delay, TimeUnit.MILLISECONDS).schedule());
+            }
+        }).repeat(interval, TimeUnit.SECONDS).schedule();
     }
 
     public void checkPlayerPing(Player player) {
-        if (!configManager.isPingMonitorEnabled()) {
-            return;
-        }
-        
-        long ping = player.getPing();
-        
-        // 记录延迟到连接管理器
-        // PlayerConnectionManager 会自动检测并发送智能延迟警告
-        if (connectionManager != null) {
-            connectionManager.recordLatency(player, ping);
+        if (config.isPingMonitorEnabled() && connections != null) {
+            connections.recordLatency(player, player.getPing());
         }
     }
 
-    public long getPlayerPing(Player player) {
-        return player.getPing();
-    }
-
-    public Map<String, Long> getAllPlayerPings() {
-        Map<String, Long> pings = new HashMap<>();
-        for (Player player : server.getAllPlayers()) {
-            pings.put(player.getUsername(), player.getPing());
-        }
-        return pings;
-    }
 }

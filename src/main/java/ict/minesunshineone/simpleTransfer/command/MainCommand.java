@@ -11,6 +11,7 @@ import com.velocitypowered.api.proxy.ProxyServer;
 
 import ict.minesunshineone.simpleTransfer.SimpleTransfer;
 import ict.minesunshineone.simpleTransfer.command.subcommands.AdminTransferSubCommand;
+import ict.minesunshineone.simpleTransfer.command.subcommands.CheckSubCommand;
 import ict.minesunshineone.simpleTransfer.command.subcommands.DisableSubCommand;
 import ict.minesunshineone.simpleTransfer.command.subcommands.EnableSubCommand;
 import ict.minesunshineone.simpleTransfer.command.subcommands.HelpSubCommand;
@@ -21,7 +22,6 @@ import ict.minesunshineone.simpleTransfer.command.subcommands.RulesSubCommand;
 import ict.minesunshineone.simpleTransfer.command.subcommands.StatusSubCommand;
 import ict.minesunshineone.simpleTransfer.config.ConfigManager;
 import ict.minesunshineone.simpleTransfer.connection.PlayerConnectionManager;
-import ict.minesunshineone.simpleTransfer.monitor.PingMonitor;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 
@@ -34,8 +34,7 @@ public class MainCommand implements SimpleCommand {
     private final Map<String, SubCommand> subCommands = new HashMap<>();
     private final SubCommand helpCommand;
 
-    @SuppressWarnings("unused")
-    public MainCommand(ConfigManager configManager, PingMonitor pingMonitor, CommandRegistry commandRegistry,
+    public MainCommand(ConfigManager configManager, CommandRegistry commandRegistry,
             PlayerConnectionManager connectionManager, ProxyServer server, SimpleTransfer plugin) {
 
         // 初始化子命令
@@ -47,6 +46,7 @@ public class MainCommand implements SimpleCommand {
         registerSubCommand(new DisableSubCommand(configManager, connectionManager));
         registerSubCommand(new ReloadSubCommand(configManager, connectionManager, commandRegistry));
         registerSubCommand(new RulesSubCommand(configManager, connectionManager));
+        registerSubCommand(new CheckSubCommand(configManager, connectionManager, server));
         registerSubCommand(new StatusSubCommand(configManager, connectionManager, server));
         registerSubCommand(new AdminTransferSubCommand(configManager, connectionManager, server, plugin));
     }

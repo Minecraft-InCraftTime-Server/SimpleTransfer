@@ -56,6 +56,7 @@ public class CommandRegistry {
         // 重新注册传送命令
         registerTransferCommands();
         
+        pingMonitor.start(plugin);
         logger.info("命令重载完成！");
     }
 
@@ -66,8 +67,12 @@ public class CommandRegistry {
         CommandManager commandManager = server.getCommandManager();
         
         configManager.getTransferServers().forEach((command, serverInfo) -> {
-            TransferCommand transferCommand = new TransferCommand(command, serverInfo, configManager, logger, connectionManager);
-            CommandMeta meta = commandManager.metaBuilder(command).build();
+            if (commandManager.hasCommand(command)) {
+                logger.warn("线路命令 /{} 已被其他插件占用，跳过注册", command);
+                return;
+            }
+            TransferCommand transferCommand = new TransferCommand(command, configManager, connectionManager);
+            CommandMeta meta = commandManager.metaBuilder(command).plugin(plugin).build();
             
             commandManager.register(meta, transferCommand);
             registeredCommands.put(command, meta);
@@ -85,9 +90,10 @@ public class CommandRegistry {
     private void registerMainCommand() {
         CommandManager commandManager = server.getCommandManager();
         
-        MainCommand mainCommand = new MainCommand(configManager, pingMonitor, this, connectionManager, server, plugin);
+        MainCommand mainCommand = new MainCommand(configManager, this, connectionManager, server, plugin);
         mainCommandMeta = commandManager.metaBuilder("simpletransfer")
                 .aliases("st", "transfer")
+                .plugin(plugin)
                 .build();
         
         commandManager.register(mainCommandMeta, mainCommand);
@@ -113,6 +119,15 @@ public class CommandRegistry {
     /**
      * 获取已注册的命令数量
      */
+
+
+    public void unregisterCommands() {
+        unregisterTransferCommands();
+        if (mainCommandMeta != null) {
+            server.getCommandManager().unregister(mainCommandMeta);
+        }
+    }
+
     public int getRegisteredCommandCount() {
         return registeredCommands.size();
     }

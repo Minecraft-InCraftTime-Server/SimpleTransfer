@@ -60,6 +60,7 @@ public class HelpSubCommand extends AbstractSubCommand {
                     .build());
             sendEmpty(source);
 
+            showAdminCommand(source, "/st check [玩家]", "预览规则和自动转移校验，不执行转移");
             showAdminCommand(source, "/st status <玩家>", "查看玩家状态");
             showAdminCommand(source, "/st transfer <玩家> <线路>", "手动转移玩家线路");
         }

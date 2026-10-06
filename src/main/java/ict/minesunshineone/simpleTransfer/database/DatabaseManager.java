@@ -51,7 +51,7 @@ public class DatabaseManager {
             String jdbcUrl = "jdbc:h2:" + dbPath + ";AUTO_SERVER=TRUE;MODE=MySQL";
             
             // 加载 H2 驱动（重定位后的包名）
-            Class.forName("ict.minesunshineone.simpleTransfer.libs.h2.Driver");
+            org.h2.Driver.load();
             
             // 建立连接
             connection = DriverManager.getConnection(jdbcUrl, "sa", "");
@@ -62,7 +62,7 @@ public class DatabaseManager {
             upgradeSchema();
             
         } catch (Exception e) {
-            logger.error("初始化 H2 数据库失败", e);
+            throw new IllegalStateException("初始化 H2 数据库失败", e);
         }
     }
     
@@ -83,9 +83,6 @@ public class DatabaseManager {
             stmt.execute(createTableSQL);
             logDebug("数据库表已创建或已存在");
 
-            // 确保索引存在
-            stmt.execute("CREATE INDEX IF NOT EXISTS idx_route ON player_routes(route_name)");
-            stmt.execute("CREATE INDEX IF NOT EXISTS idx_username ON player_routes(last_username)");
         } catch (SQLException e) {
             logger.error("创建数据库表失败", e);
         }
@@ -111,7 +108,7 @@ public class DatabaseManager {
     /**
      * 保存玩家路由
      */
-    public boolean saveRoute(UUID uuid, String routeName, String lastUsername) {
+    public synchronized boolean saveRoute(UUID uuid, String routeName, String lastUsername) {
         String sql = """
             MERGE INTO player_routes (uuid, route_name, last_username, last_updated) 
             KEY (uuid) 
@@ -149,7 +146,20 @@ public class DatabaseManager {
     /**
      * 获取玩家路由
      */
-    public String getRoute(UUID uuid) {
+    public synchronized boolean updateUsername(UUID uuid, String username) {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "UPDATE player_routes SET last_username = ? WHERE uuid = ?")) {
+            statement.setString(1, username);
+            statement.setString(2, uuid.toString());
+            statement.executeUpdate();
+            return true;
+        } catch (SQLException exception) {
+            logger.error("更新玩家用户名失败", exception);
+            return false;
+        }
+    }
+
+    public synchronized String getRoute(UUID uuid) {
         String sql = "SELECT route_name FROM player_routes WHERE uuid = ?";
         
         try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
@@ -170,7 +180,7 @@ public class DatabaseManager {
     /**
      * 获取所有玩家路由
      */
-    public Map<UUID, String> getAllRoutes() {
+    public synchronized Map<UUID, String> getAllRoutes() {
         Map<UUID, String> routes = new HashMap<>();
         String sql = "SELECT uuid, route_name FROM player_routes";
         
@@ -199,7 +209,7 @@ public class DatabaseManager {
     /**
      * 通过玩家用户名查询 UUID
      */
-    public Optional<UUID> getUuidByUsername(String username) {
+    public synchronized Optional<UUID> getUuidByUsername(String username) {
         if (username == null) {
             return Optional.empty();
         }
@@ -230,7 +240,7 @@ public class DatabaseManager {
     /**
      * 根据 UUID 获取最近一次记录的用户名
      */
-    public Optional<String> getLastUsername(UUID uuid) {
+    public synchronized Optional<String> getLastUsername(UUID uuid) {
         String sql = "SELECT last_username FROM player_routes WHERE uuid = ?";
 
         try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
@@ -251,7 +261,7 @@ public class DatabaseManager {
     /**
      * 删除玩家路由
      */
-    public void deleteRoute(UUID uuid) {
+    public synchronized void deleteRoute(UUID uuid) {
         String sql = "DELETE FROM player_routes WHERE uuid = ?";
         
         try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
@@ -267,7 +277,7 @@ public class DatabaseManager {
     /**
      * 获取路由统计信息
      */
-    public Map<String, Integer> getRouteStatistics() {
+    public synchronized Map<String, Integer> getRouteStatistics() {
         Map<String, Integer> stats = new HashMap<>();
         String sql = "SELECT route_name, COUNT(*) as count FROM player_routes GROUP BY route_name";
         
@@ -290,7 +300,7 @@ public class DatabaseManager {
     /**
      * 关闭数据库连接
      */
-    public void close() {
+    public synchronized void close() {
         if (connection != null) {
             try {
                 connection.close();

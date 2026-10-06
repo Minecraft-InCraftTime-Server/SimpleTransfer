@@ -66,6 +66,11 @@ public class ReloadSubCommand extends AbstractSubCommand {
 
         String reloadType = args.length > 0 ? args[0].toLowerCase() : "all";
 
+        if (!List.of("config", "rules", "all").contains(reloadType)) {
+            sendError(source, "用法: " + getUsage());
+            return;
+        }
+
         sendEmpty(source);
         source.sendMessage(Component.text()
                 .append(Component.text("⚙ ", COLOR_WARNING))
@@ -84,13 +89,19 @@ public class ReloadSubCommand extends AbstractSubCommand {
 
         // 重新加载配置
         if (reloadConfigFile) {
-            configManager.loadConfig();
+            if (!configManager.loadConfig()) {
+                sendError(source, "配置加载失败，已保留旧配置，请检查控制台");
+                return;
+            }
             sendPrefixed(source, "配置文件已重载", COLOR_SUCCESS);
         }
 
         // 重新加载规则
         if (reloadRulesFile) {
-            configManager.reloadRules();
+            if (!configManager.reloadRules()) {
+                sendError(source, "规则加载失败，已保留旧规则，请检查控制台");
+                return;
+            }
             source.sendMessage(Component.text()
                     .append(Component.text(" ➤ ", COLOR_PRIMARY))
                     .append(Component.text("路由规则已重载 (", COLOR_SUCCESS))
