@@ -1,5 +1,6 @@
 import argparse
 import math
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
@@ -9,20 +10,38 @@ WIDTH = 1280
 HEIGHT = 360
 FRAME_COUNT = 80
 FRAME_DURATION = 100
-COLORS = {
-    "background": "#0D1726",
-    "panel": "#142338",
-    "line": "#2A4058",
-    "text": "#E8F0F7",
-    "muted": "#91A9C1",
-    "cyan": "#53D6E7",
-    "green": "#75E3B1",
-    "amber": "#FFD07C",
-    "red": "#FF8198",
-    "blue": "#819DFF",
+THEMES = {
+    "light": {"background": "#F7F8F9", "ink": "#262A2E", "line": "#697178"},
+    "dark": {"background": "#171A1D", "ink": "#ECEEF0", "line": "#A4ABB2"},
 }
 FONT_PATH = None
 BOLD_FONT_PATH = None
+
+
+@dataclass(frozen=True)
+class Node:
+    name: str
+    bounds: tuple
+    label: str
+    decision: bool = False
+
+
+@dataclass(frozen=True)
+class Edge:
+    source: str
+    target: str
+    points: tuple
+    label: str = ""
+    label_position: tuple = ()
+
+
+@dataclass(frozen=True)
+class Story:
+    title: str
+    note: str
+    nodes: tuple
+    edges: tuple
+    paths: tuple
 
 
 @lru_cache(maxsize=64)
@@ -30,305 +49,244 @@ def font(size, bold=False):
     return ImageFont.truetype(str(BOLD_FONT_PATH if bold else FONT_PATH), size)
 
 
-def text(draw, position, value, size=21, color="text", bold=False, width=None):
-    if width:
-        while size > 13 and draw.textlength(value, font=font(size, bold)) > width:
-            size -= 1
-    draw.text(position, value, font=font(size, bold), fill=COLORS.get(color, color))
-
-
-def panel(draw, bounds, title, lines, accent="cyan"):
-    draw.rounded_rectangle(bounds, radius=14, fill=COLORS["panel"], outline=COLORS["line"], width=2)
-    left, top, right, bottom = bounds
-    draw.rounded_rectangle((left + 18, top + 20, left + 22, top + 46), radius=2, fill=COLORS[accent])
-    text(draw, (left + 36, top + 16), title, 23, accent, True, right - left - 56)
+def text(draw, center, value, colors, size=22, bold=False, max_width=1180):
+    lines = value.split("\n")
     for index, line in enumerate(lines):
-        text(draw, (left + 20, top + 61 + index * 32), line, 20, "text" if index == 0 else "muted", width=right - left - 40)
+        if draw.textlength(line, font=font(size, bold)) > max_width:
+            raise ValueError(f"Text exceeds its bounds: {line}")
+        position = (center[0], center[1] + (index - (len(lines) - 1) / 2) * (size + 10))
+        bounds = draw.textbbox(position, line, font=font(size, bold), anchor="mm")
+        if bounds[0] < 0 or bounds[1] < 0 or bounds[2] > WIDTH or bounds[3] > HEIGHT:
+            raise ValueError(f"Text exceeds the canvas: {line}")
+        draw.text(position, line, font=font(size, bold), fill=colors["ink"], anchor="mm")
 
 
-def arrow(draw, start, finish, progress, color="cyan", active=True, reverse=False):
-    start_left, start_top = start
-    finish_left, finish_top = finish
-    draw.line((start, finish), fill=COLORS[color] if active else COLORS["line"], width=3)
-    angle = math.atan2(finish_top - start_top, finish_left - start_left)
-    triangle = [(finish_left, finish_top)]
-    for delta in (0.5, -0.5):
-        triangle.append((finish_left - 12 * math.cos(angle + delta), finish_top - 12 * math.sin(angle + delta)))
-    draw.polygon(triangle, fill=COLORS[color] if active else COLORS["line"])
-    if active:
-        for offset in (0, 0.33, 0.66):
-            fraction = (progress * 3 + offset) % 1
-            if reverse:
-                fraction = 1 - fraction
-            center_left = start_left + (finish_left - start_left) * fraction
-            center_top = start_top + (finish_top - start_top) * fraction
-            draw.ellipse((center_left - 4, center_top - 4, center_left + 4, center_top + 4), fill=COLORS[color])
+def line_points(points, fraction):
+    lengths = [math.dist(start, finish) for start, finish in zip(points, points[1:])]
+    remaining = sum(lengths) * max(0, min(1, fraction))
+    traced = [points[0]]
+    for start, finish, length in zip(points, points[1:], lengths):
+        if remaining >= length:
+            traced.append(finish)
+            remaining -= length
+        else:
+            ratio = remaining / length if length else 0
+            traced.append((start[0] + (finish[0] - start[0]) * ratio,
+                           start[1] + (finish[1] - start[1]) * ratio))
+            break
+    return traced
 
 
-def badge(draw, bounds, label, color="green"):
-    draw.rounded_rectangle(bounds, radius=7, outline=COLORS[color], width=2, fill=COLORS["background"])
-    left, top, right, bottom = bounds
-    label_width = draw.textlength(label, font=font(18, True))
-    text(draw, ((left + right - label_width) / 2, top + 8), label, 18, color, True)
+def arrow(draw, points, colors, fraction=0, static=False):
+    draw.line(points, fill=colors["ink"] if static else colors["line"], width=1)
+    if fraction > 0 and not static:
+        draw.line(line_points(points, fraction), fill=colors["ink"], width=2)
+    start, finish = points[-2:]
+    angle = math.atan2(finish[1] - start[1], finish[0] - start[0])
+    for offset in (-0.45, 0.45):
+        tail = (finish[0] - 9 * math.cos(angle + offset), finish[1] - 9 * math.sin(angle + offset))
+        draw.line((tail, finish), fill=colors["ink"] if static or fraction >= 1 else colors["line"], width=1)
 
 
-def cross(draw, center, color="red", size=10):
-    center_left, center_top = center
-    draw.line((center_left - size, center_top - size, center_left + size, center_top + size), fill=COLORS[color], width=4)
-    draw.line((center_left - size, center_top + size, center_left + size, center_top - size), fill=COLORS[color], width=4)
-
-
-def base(title, subtitle, footnote, progress, number):
-    image = Image.new("RGB", (WIDTH, HEIGHT), COLORS["background"])
+def render(story, colors, progress=0, static=False):
+    image = Image.new("RGB", (WIDTH, HEIGHT), colors["background"])
     draw = ImageDraw.Draw(image)
-    for column in range(0, WIDTH, 40):
-        draw.line((column, 0, column, HEIGHT), fill="#101D2E")
-    text(draw, (34, 21), "SIMPLETRANSFER", 14, "cyan", True)
-    text(draw, (34, 46), title, 29, "text", True)
-    text(draw, (450, 52), subtitle, 18, "muted", width=720)
-    text(draw, (1205, 27), f"0{number}", 23, "muted", True)
-    draw.line((34, 95, 1246, 95), fill=COLORS["line"], width=1)
-    text(draw, (34, 310), footnote, 17, "muted", width=1190)
-    draw.rectangle((0, HEIGHT - 4, WIDTH * progress, HEIGHT), fill=COLORS["cyan"])
-    return image, draw
-
-
-def choose_route(progress):
-    stage = min(3, int(progress * 4))
-    image, draw = base("自由选择线路", "查看可用入口 → 选择线路 → 客户端重连", "目标入口必须能被玩家访问；Transfer 会把目标域名和端口发给客户端。", progress, 1)
-    panel(draw, (34, 119, 301, 281), "玩家 / 当前 BGP", ["/st list" if stage == 0 else "/dx", "只展示有权限的线路", "Minecraft Java 1.20.5+"])
-    panel(draw, (384, 112, 790, 287), "SimpleTransfer", [])
-    for index, label in enumerate(["BGP · 普通入口", "DX · 电信入口", "HY · 海外入口"]):
-        top = 163 + index * 35
-        selected = index == 1 and stage >= 1
-        if selected:
-            draw.rounded_rectangle((405, top - 3, 769, top + 30), radius=6, fill="#203E48")
-        text(draw, (422, top), label, 19, "green" if selected else "muted", selected)
-        if selected:
-            text(draw, (700, top), "选择", 18, "green")
-    panel(draw, (883, 119, 1246, 281), "目标电信入口", ["dx.example.com:25565", "客户端发起新的连接" if stage == 3 else "等待 Transfer 请求", "不是切换后端服务器"], "green" if stage == 3 else "muted")
-    arrow(draw, (304, 197), (376, 197), progress, active=stage < 2)
-    arrow(draw, (797, 197), (875, 197), progress, "green", active=stage >= 2)
+    title_width = draw.textlength(story.title, font=font(28, True))
+    text(draw, (40 + title_width / 2, 36), story.title, colors, 28, True)
+    text(draw, (WIDTH / 2, 339), story.note, colors, 17)
+    scenario_position = min(len(story.paths) - 0.001, progress * len(story.paths))
+    path = story.paths[int(scenario_position)]
+    step_position = min(len(path) - 0.001, (scenario_position % 1) * (len(path) + 0.6))
+    step_index = int(step_position)
+    fraction = min(1, (step_position % 1) * 1.3)
+    visited = set(zip(path[:step_index], path[1:step_index + 1]))
+    current_edge = (path[step_index - 1], path[step_index]) if step_index else None
+    for edge in story.edges:
+        edge_key = (edge.source, edge.target)
+        amount = fraction if edge_key == current_edge else (1 if edge_key in visited else 0)
+        arrow(draw, edge.points, colors, amount, static)
+        if edge.label:
+            text(draw, edge.label_position, edge.label, colors, 18, max_width=360)
+    for node in story.nodes:
+        left, top, right, bottom = node.bounds
+        active = not static and node.name == path[step_index]
+        stroke = colors["ink"] if active or static else colors["line"]
+        center = ((left + right) / 2, (top + bottom) / 2)
+        if node.decision:
+            shape = [(center[0], top), (right, center[1]), (center[0], bottom), (left, center[1])]
+            draw.polygon(shape, fill=colors["background"])
+            draw.line(shape + [shape[0]], fill=stroke, width=2 if active else 1)
+        else:
+            draw.rectangle(node.bounds, fill=colors["background"], outline=stroke, width=2 if active else 1)
+        text(draw, center, node.label, colors, 22, active, right - left - (38 if node.decision else 24))
     return image
 
 
-def rule_matching(progress):
-    stage = min(3, int(progress * 4))
-    image, draw = base("按规则智能匹配", "多个条件 AND · 从上到下 · 首个命中即停止", "国家、运营商、域名、UUID 与历史条件可组合；示例不代表实时 IP 查询。", progress, 2)
-    panel(draw, (34, 119, 308, 282), "玩家上下文", ["地区：中国 · ISP：电信", "has_history = false", "域名：play.example.com"])
-    panel(draw, (390, 112, 845, 289), "顺序匹配规则", [])
-    rows = [("01  VIP UUID 规则", "不匹配", "muted"), ("02  电信 + 无历史", "命中 DX", "green"), ("03  默认兜底", "停止检查", "muted")]
-    for index, (label, result, color) in enumerate(rows):
-        top = 164 + index * 35
-        visible = stage > index or (index == 1 and stage >= 2)
-        text(draw, (412, top), label, 19, color if visible else "muted")
-        if visible:
-            text(draw, (713, top), result, 18, color, width=115)
-    panel(draw, (931, 133, 1246, 272), "路由决策", ["transfer = dx" if stage >= 2 else "等待匹配", "按统一权限 / 版本校验"], "green" if stage >= 2 else "muted")
-    arrow(draw, (313, 197), (382, 197), progress, active=stage < 2)
-    arrow(draw, (851, 197), (923, 197), progress, "green", active=stage >= 2)
-    return image
-
-
-def backend_isolation(progress):
-    stage = min(3, int(progress * 4))
-    image, draw = base("隔离后端 IP", "公开代理入口 · 后端仅允许可信代理访问", "隐藏的是后端地址，不是 Transfer 目标入口；隔离依赖防火墙与安全转发，不保证防 DDoS。", progress, 3)
-    panel(draw, (34, 117, 286, 255), "公网玩家", ["只连接代理入口", "代理入口 IP 可见"])
-    panel(draw, (376, 117, 689, 255), "Velocity 代理", ["公网入口 / 转发连接", "SimpleTransfer 选入口"])
-    draw.rounded_rectangle((784, 107, 1246, 272), radius=14, outline=COLORS["green"], width=2, fill=COLORS["panel"])
-    text(draw, (804, 122), "受保护的后端网络", 23, "green", True)
-    text(draw, (913, 171), "Minecraft 后端", 23)
-    text(draw, (913, 205), "私网地址 10.x.x.x", 20, "muted")
-    draw.polygon([(824, 165), (877, 165), (873, 207), (850, 229), (827, 207)], outline=COLORS["green"], width=3)
-    text(draw, (829, 181), "仅代理", 14, "green", True)
-    arrow(draw, (291, 177), (367, 177), progress, active=True)
-    arrow(draw, (695, 177), (777, 177), progress, "green", active=stage >= 1)
-    for segment in range(310, 803, 17):
-        draw.line((segment, 278, segment + 8, 278), fill=COLORS["red"], width=2)
-    cross(draw, (760, 278), size=8)
-    text(draw, (341, 258), "绕过代理直接访问：防火墙拒绝", 17, "red")
-    return image
-
-
-def latency_monitoring(progress):
-    image, draw = base("延迟监控与线路建议", "采样滑动窗口 → 持续高延迟警告 → 运营商建议", "测量当前玩家到代理的延迟；推荐是启发式建议，不是候选线路实测，不会自动择最快线路。", progress, 4)
-    panel(draw, (34, 130, 251, 272), "当前连接", ["玩家到代理", "示例阈值 150ms"])
-    draw.rounded_rectangle((337, 112, 889, 288), radius=14, fill=COLORS["panel"], outline=COLORS["line"], width=2)
-    values = [100, 90, 110, 95, 120, 85, 90, 100, 200, 230, 245, 210, 225, 205, 220, 210, 230, 240, 225, 215]
-    count = min(20, 5 + int(progress * 21))
-    text(draw, (358, 126), f"最近 {count:02d} / 20 个样本", 21, "cyan", True)
-    threshold_top = 272 - 150 * 0.35
-    draw.line((361, threshold_top, 858, threshold_top), fill=COLORS["amber"], width=1)
-    text(draw, (798, threshold_top - 24), "150ms", 14, "amber")
-    points = [(363 + index * 25, 272 - value * 0.35) for index, value in enumerate(values[:count])]
-    draw.line(points, fill=COLORS["cyan"], width=3)
-    for index, point in enumerate(points):
-        color = "amber" if values[index] > 150 else "green"
-        draw.ellipse((point[0] - 3, point[1] - 3, point[0] + 3, point[1] + 3), fill=COLORS[color])
-    alert = count == 20
-    panel(draw, (971, 129, 1246, 273), "持续高延迟" if alert else "积累有效样本", ["电信用户：可尝试 /dx" if alert else "至少 15 个样本再判断", "仅建议，不强制切换"], "amber" if alert else "muted")
-    arrow(draw, (258, 202), (329, 202), progress, active=True)
-    arrow(draw, (897, 202), (962, 202), progress, "amber", active=alert)
-    return image
-
-
-def history_memory(progress):
-    stage = min(3, int(progress * 4))
-    image, draw = base("记住上次选择", "记录偏好 → 本机 H2 持久化 → 下次登录读取", "历史是线路偏好，不是到达确认；不同代理的本地数据库不会自动同步。", progress, 5)
-    panel(draw, (34, 120, 319, 282), "玩家 Alex", ["第一次选择 /dx" if stage < 2 else "下次 LOGIN 入口登录", "UUID 标识同一玩家", "偏好线路：DX" if stage >= 1 else "等待提交选择"])
-    panel(draw, (407, 119, 794, 282), "H2 · playerdata.mv.db", ["UUID → route_name", "Alex 的 UUID → dx" if stage >= 1 else "等待写入偏好", "本机保存，可跨重启读取"], "blue")
-    panel(draw, (891, 120, 1246, 282), "历史路由候选", ["读取偏好：dx" if stage >= 2 else "等待下次登录", "重新校验权限 / 版本", "符合条件再发送 Transfer"], "green" if stage == 3 else "muted")
-    arrow(draw, (325, 197), (399, 197), progress, "blue", active=stage < 2)
-    arrow(draw, (801, 197), (883, 197), progress, "green", active=stage >= 2)
-    return image
-
-
-def transfer_guards(progress):
-    stage = min(3, int(progress * 4))
-    cases = [
-        ("Java 1.20.5+", "版本 / 权限校验通过", "发送 Transfer 请求", "green"),
-        ("Java 1.20.4", "协议版本不支持", "留在默认入口", "amber"),
-        ("TRANSFER 握手入站", "阻止再次自动路由", "避免入口之间循环", "amber"),
-        ("已经连接到目标入口", "域名 + 端口相同", "跳过冗余切换", "green"),
-    ]
-    source, decision, result, color = cases[stage]
-    image, draw = base("兼容与防循环保护", "版本保护 · 权限校验 · Transfer 握手 · 同目标跳过", "重复请求会锁定；源代理请求超时会释放锁，不能确认另一台代理的连接结果。", progress, 6)
-    panel(draw, (34, 126, 333, 274), "当前场景", [source, f"场景 {stage + 1} / 4"], color)
-    panel(draw, (421, 126, 818, 274), "统一转移校验", [decision, "命令、规则、历史共用入口"], color)
-    panel(draw, (908, 126, 1246, 274), "处理结果", [result, "不伪造成功或强制断开"], color)
-    arrow(draw, (339, 196), (413, 196), progress, color, active=True)
-    arrow(draw, (825, 196), (900, 196), progress, color, active=stage in (0, 3))
-    if stage in (1, 2):
-        cross(draw, (861, 196), color="amber", size=9)
-    return image
-
-
-def safe_reload(progress):
-    stage = min(3, int(progress * 4))
-    valid = stage < 2
-    published = stage >= 1
-    image, draw = base("安全热重载", "先解析校验 → 完整快照切换 → 出错保留旧配置", "支持 /st reload config 或 rules；配置校验失败不会清空当前线路和规则。", progress, 7)
-    panel(draw, (34, 121, 328, 279), "待加载的文件", ["config.conf + rules.conf", "线路与规则合法" if valid else "错误：目标 ghost 不存在", "/st reload all"], "cyan" if valid else "red")
-    panel(draw, (417, 121, 819, 279), "解析与校验", ["检查端口 / 规则 / 备用线路", "PASS → 发布新快照" if valid else "FAIL → 拒绝替换", "不中途清空在线配置"], "green" if valid else "red")
-    panel(draw, (909, 121, 1246, 279), "正在使用的配置", ["有效快照 v2" if published else "有效快照 v1", "DX · BGP · VIP", "失败后仍保留 v2" if stage == 3 else "线路与规则可继续使用"], "green")
-    arrow(draw, (334, 195), (409, 195), progress, "cyan" if valid else "red", active=True)
-    arrow(draw, (826, 195), (901, 195), progress, "green", active=stage == 1)
-    if stage >= 2:
-        cross(draw, (862, 195), size=9)
-    return image
-
-
-def route_diagnostics(progress):
-    stage = min(3, int(progress * 4))
-    image, draw = base("先诊断，再改线路", "管理员 /st check · 只读预览 · 不发送 Transfer", "查看首个匹配规则、历史候选和校验结果；不会切换玩家，也不写入线路偏好。", progress, 8)
-    panel(draw, (34, 125, 332, 280), "管理员控制台", ["/st check Alex", "Alex 当前仍在 BGP", "simpletransfer.admin"], "blue")
-    panel(draw, (419, 116, 817, 287), "读取当前上下文", ["协议 / 握手 / 当前线路", "规则匹配" if stage >= 1 else "读取玩家上下文", "权限与防循环预检"], "cyan")
-    panel(draw, (910, 116, 1246, 287), "诊断输出", ["匹配：电信首选" if stage >= 1 else "等待分析", "候选：dx" if stage >= 2 else "等待线路决策", "预检：SUBMITTED" if stage == 3 else "未执行实际转移"], "green" if stage == 3 else "muted")
-    arrow(draw, (338, 197), (411, 197), progress, "blue", active=stage < 2)
-    arrow(draw, (824, 197), (902, 197), progress, "cyan", active=stage >= 1)
-    return image
-
-
-def startup_banner(progress):
-    stage = min(3, int(progress * 4))
-    image, draw = base("像素风启动名称", "Velocity 加载插件时 · 像素字形 · 清晰的就绪信息", "横幅仅在启动时输出；settings.startup_banner_enabled = false 可关闭。", progress, 9)
-    draw.rounded_rectangle((34, 112, 814, 287), radius=14, fill=COLORS["panel"], outline=COLORS["line"], width=2)
-    text(draw, (56, 125), "Velocity · SimpleTransfer 启动日志", 20, "muted")
-    glyphs = {
-        "S": ["111", "100", "111", "001", "111"],
-        "I": ["111", "010", "010", "010", "111"],
-        "M": ["10001", "11011", "10101", "10001", "10001"],
-        "P": ["110", "101", "110", "100", "100"],
-        "L": ["100", "100", "100", "100", "111"],
-        "E": ["111", "100", "110", "100", "111"],
-        "T": ["111", "010", "010", "010", "010"],
-        "R": ["110", "101", "110", "101", "101"],
-        "A": ["010", "101", "111", "101", "101"],
-        "N": ["10001", "11001", "10101", "10011", "10001"],
-        "F": ["111", "100", "110", "100", "100"],
+def stories():
+    return {
+        "choose-route": Story("选择线路", "示例：/dx。目标入口必须能被客户端访问。", (
+            Node("choose", (54, 132, 234, 204), "选择线路\n/dx"),
+            Node("permission", (318, 114, 518, 222), "有线路权限？", True),
+            Node("send", (604, 132, 814, 204), "发送 Transfer"),
+            Node("connect", (940, 132, 1226, 204), "客户端重连目标入口"),
+            Node("denied", (324, 264, 512, 314), "提示权限不足"),
+        ), (
+            Edge("choose", "permission", ((234, 168), (318, 168))),
+            Edge("permission", "send", ((518, 168), (604, 168)), "是", (560, 145)),
+            Edge("send", "connect", ((814, 168), (940, 168))),
+            Edge("permission", "denied", ((418, 222), (418, 264)), "否", (445, 242)),
+        ), (("choose", "permission", "send", "connect"),)),
+        "rule-matching": Story("规则匹配", "未命中任何规则时，插件读取历史偏好。", (
+            Node("context", (44, 132, 254, 204), "读取登录条件"),
+            Node("match", (328, 110, 530, 226), "规则匹配？", True),
+            Node("next", (328, 252, 530, 324), "还有规则？", True),
+            Node("history", (650, 252, 876, 312), "读取历史偏好"),
+            Node("action", (614, 118, 876, 218), "执行一个动作\n转移 / 拒绝 / 跳过"),
+            Node("stop", (962, 118, 1226, 218), "按动作处理登录\n停止检查后续规则"),
+        ), (
+            Edge("context", "match", ((254, 168), (328, 168))),
+            Edge("match", "next", ((429, 226), (429, 252)), "否", (452, 239)),
+            Edge("next", "match", ((530, 288), (568, 288), (568, 88), (429, 88), (429, 110)), "是，下一条", (499, 73)),
+            Edge("next", "history", ((429, 324), (900, 324), (900, 282), (876, 282)), "否", (590, 309)),
+            Edge("match", "action", ((530, 168), (614, 168)), "是", (580, 143)),
+            Edge("action", "stop", ((876, 168), (962, 168))),
+        ), (("context", "match", "next", "match", "action", "stop"),)),
+        "backend-isolation": Story("隔离后端 IP", "由防火墙与安全转发实现隔离。目标代理地址仍对客户端可见。", (
+            Node("client", (54, 100, 248, 160), "公网玩家"),
+            Node("proxy", (368, 100, 588, 160), "公开代理入口"),
+            Node("backend", (958, 100, 1226, 160), "受保护的后端"),
+            Node("direct", (54, 240, 308, 300), "绕过代理直接连接"),
+            Node("trusted", (504, 216, 704, 324), "来自\n可信代理？", True),
+            Node("reject", (958, 240, 1226, 300), "防火墙拒绝"),
+        ), (
+            Edge("client", "proxy", ((248, 130), (368, 130))),
+            Edge("proxy", "backend", ((588, 130), (958, 130)), "防火墙允许可信代理", (774, 105)),
+            Edge("direct", "trusted", ((308, 270), (504, 270))),
+            Edge("trusted", "reject", ((704, 270), (958, 270)), "否", (830, 246)),
+            Edge("trusted", "backend", ((604, 216), (604, 190), (1092, 190), (1092, 160)), "是", (642, 174)),
+        ), (("client", "proxy", "backend"), ("direct", "trusted", "reject"))),
+        "latency-monitoring": Story("延迟提醒", "插件只测当前连接。建议不是候选入口的测速结果。", (
+            Node("sample", (54, 123, 254, 197), "采集当前连接延迟"),
+            Node("high", (352, 102, 568, 218), "持续高延迟？", True),
+            Node("wait", (352, 264, 568, 314), "继续采样"),
+            Node("suggest", (666, 123, 924, 197), "提示可尝试的入口"),
+            Node("choice", (1032, 123, 1226, 197), "玩家决定\n是否切换"),
+        ), (
+            Edge("sample", "high", ((254, 160), (352, 160))),
+            Edge("high", "wait", ((460, 218), (460, 264)), "否", (486, 241)),
+            Edge("wait", "sample", ((352, 289), (154, 289), (154, 197))),
+            Edge("high", "suggest", ((568, 160), (666, 160)), "是", (617, 138)),
+            Edge("suggest", "choice", ((924, 160), (1032, 160))),
+        ), (("sample", "high", "wait", "sample", "high", "suggest", "choice"),)),
+        "history-memory": Story("历史偏好", "插件按 UUID 保存提交的选择，不确认目标入口到达。", (
+            Node("choose", (40, 136, 216, 204), "玩家选择入口"),
+            Node("save", (296, 136, 516, 204), "H2 保存偏好"),
+            Node("login", (596, 136, 794, 204), "下次普通登录"),
+            Node("valid", (858, 110, 1062, 230), "通过\n转移校验？", True),
+            Node("send", (1120, 132, 1248, 208), "发送\nTransfer"),
+            Node("stay", (858, 264, 1062, 314), "保留当前入口"),
+        ), (
+            Edge("choose", "save", ((216, 170), (296, 170))),
+            Edge("save", "login", ((516, 170), (596, 170))),
+            Edge("login", "valid", ((794, 170), (858, 170))),
+            Edge("valid", "send", ((1062, 170), (1120, 170)), "是", (1090, 148)),
+            Edge("valid", "stay", ((960, 230), (960, 264)), "否", (985, 246)),
+        ), (("choose", "save", "login", "valid", "send"),)),
+        "transfer-guards": Story("转移保护", "自动转移还检查 Transfer 握手、近期失败和冷却。所有请求都检查重复转移。", (
+            Node("request", (34, 129, 188, 191), "转移请求"),
+            Node("version", (236, 105, 406, 215), "版本支持？", True),
+            Node("permission", (461, 105, 631, 215), "权限允许？", True),
+            Node("valid", (686, 105, 884, 215), "本次转移\n校验通过？", True),
+            Node("send", (964, 129, 1232, 191), "发送 Transfer"),
+            Node("stop", (530, 270, 770, 318), "不发送 Transfer"),
+        ), (
+            Edge("request", "version", ((188, 160), (236, 160))),
+            Edge("version", "permission", ((406, 160), (461, 160)), "是", (433, 135)),
+            Edge("permission", "valid", ((631, 160), (686, 160)), "是", (658, 135)),
+            Edge("valid", "send", ((884, 160), (964, 160)), "是", (924, 135)),
+            Edge("version", "stop", ((321, 215), (321, 294), (530, 294)), "否", (345, 242)),
+            Edge("permission", "stop", ((546, 215), (546, 242), (650, 242), (650, 270)), "否", (567, 228)),
+            Edge("valid", "stop", ((785, 215), (785, 294), (770, 294)), "否", (809, 242)),
+        ), (("request", "version", "stop"), ("request", "version", "permission", "valid", "send"))),
     }
-    for word_index, word in enumerate(["SIMPLE", "TRANSFER"]):
-        if stage <= word_index:
-            continue
-        pixel_left = 208 if word_index == 0 else 176
-        for character in word:
-            shape = glyphs[character]
-            for row_index, row in enumerate(shape):
-                for column_index, value in enumerate(row):
-                    if value == "1":
-                        left = pixel_left + column_index * 8
-                        top = 160 + word_index * 58 + row_index * 8
-                        draw.rectangle((left, top, left + 6, top + 6), fill=COLORS["cyan"])
-            pixel_left += (len(shape[0]) + 1) * 8
-    text(draw, (510, 194), "v1.7", 30, "green", True)
-    text(draw, (510, 231), "Smart transfer routing", 16, "muted")
-    panel(draw, (906, 120, 1246, 282), "加载进度", ["配置校验完成" if stage >= 1 else "正在加载配置", "数据库与命令已就绪" if stage >= 2 else "正在初始化模块", "就绪 · 6 条线路" if stage == 3 else "等待启动完成"], "green" if stage == 3 else "cyan")
-    arrow(draw, (821, 197), (897, 197), progress, "green", active=stage == 3)
-    return image
 
 
-def palette():
-    colors = [tuple(bytes.fromhex(value[1:])) for value in COLORS.values()]
-    background = colors[0]
-    expanded = list(colors)
-    for color in colors[1:]:
-        for level in range(1, 24):
-            fraction = level / 24
-            mixed = tuple(round(base_value + (channel - base_value) * fraction) for base_value, channel in zip(background, color))
-            if mixed not in expanded:
-                expanded.append(mixed)
-    expanded = (expanded + [background] * 256)[:256]
+def palette(colors):
+    background = tuple(bytes.fromhex(colors["background"][1:]))
+    ink = tuple(bytes.fromhex(colors["ink"][1:]))
+    values = [tuple(bytes.fromhex(value[1:])) for value in colors.values()]
+    for level in range(1, 32):
+        values.append(tuple(round(base + (channel - base) * level / 32) for base, channel in zip(background, ink)))
+    values += [background] * (256 - len(values))
     result = Image.new("P", (1, 1))
-    result.putpalette([channel for color in expanded for channel in color])
+    result.putpalette([channel for color in values for channel in color])
     return result
 
 
 def find_font(requested, bold=False):
-    candidates = [requested] if requested else []
-    candidates += [
+    if requested:
+        if Path(requested).is_file():
+            return Path(requested)
+        raise SystemExit(f"Font does not exist: {requested}")
+    candidates = [
         "C:/Windows/Fonts/msyhbd.ttc" if bold else "C:/Windows/Fonts/msyh.ttc",
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc" if bold else "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
         "/System/Library/Fonts/PingFang.ttc",
     ]
     for candidate in candidates:
-        if candidate and Path(candidate).is_file():
+        if Path(candidate).is_file():
             return Path(candidate)
     raise SystemExit("需要中文字体，请传入 --font 和 --font-bold 的字体路径")
 
 
+def validate(story):
+    nodes = {node.name for node in story.nodes}
+    if len(nodes) != len(story.nodes):
+        raise ValueError(f"Duplicate nodes: {story.title}")
+    edges = {(edge.source, edge.target) for edge in story.edges}
+    for edge in story.edges:
+        if edge.source not in nodes or edge.target not in nodes or len(edge.points) < 2:
+            raise ValueError(f"Invalid edge: {edge}")
+        if any(not 0 <= left <= WIDTH or not 0 <= top <= HEIGHT for left, top in edge.points):
+            raise ValueError(f"Edge exceeds the canvas: {edge}")
+    for path in story.paths:
+        if any(name not in nodes for name in path) or any(pair not in edges for pair in zip(path, path[1:])):
+            raise ValueError(f"Invalid animation path: {path}")
+
+
 def main():
     global FONT_PATH, BOLD_FONT_PATH
-    parser = argparse.ArgumentParser(description="Generate horizontal SimpleTransfer README feature GIFs")
+    parser = argparse.ArgumentParser(description="Render minimal animated decision flowcharts for SimpleTransfer")
     parser.add_argument("--font")
     parser.add_argument("--font-bold")
-    parser.add_argument("--only", nargs="+", help="Render only the specified animation names")
+    parser.add_argument("--only", nargs="+", help="Render only the specified core features")
+    parser.add_argument("--theme", choices=("both", "light", "dark"), default="both")
     parser.add_argument("--output", type=Path, default=Path(__file__).resolve().parents[1] / "docs" / "assets")
     options = parser.parse_args()
     FONT_PATH = find_font(options.font)
     BOLD_FONT_PATH = find_font(options.font_bold, bold=True)
-    options.output.mkdir(parents=True, exist_ok=True)
-    shared_palette = palette()
-    stories = {
-        "choose-route": choose_route,
-        "rule-matching": rule_matching,
-        "backend-isolation": backend_isolation,
-        "latency-monitoring": latency_monitoring,
-        "history-memory": history_memory,
-        "transfer-guards": transfer_guards,
-        "safe-reload": safe_reload,
-        "route-diagnostics": route_diagnostics,
-        "startup-banner": startup_banner,
-    }
+    font.cache_clear()
+    selected = stories()
     if options.only:
-        unknown = set(options.only) - stories.keys()
+        unknown = set(options.only) - selected.keys()
         if unknown:
-            parser.error("Unknown animation: " + ", ".join(sorted(unknown)))
-        stories = {name: render for name, render in stories.items() if name in options.only}
-    for name, render in stories.items():
-        frames = [render(index / FRAME_COUNT).quantize(palette=shared_palette, dither=Image.Dither.NONE) for index in range(FRAME_COUNT)]
-        destination = options.output / f"{name}.gif"
-        frames[0].save(destination, save_all=True, append_images=frames[1:], duration=FRAME_DURATION, loop=0, optimize=True, disposal=1)
-        print(f"{destination.name}: {destination.stat().st_size / 1024:.0f} KiB")
+            parser.error("Unknown feature: " + ", ".join(sorted(unknown)))
+        selected = {name: story for name, story in selected.items() if name in options.only}
+    options.output.mkdir(parents=True, exist_ok=True)
+    for theme, colors in THEMES.items():
+        if options.theme not in ("both", theme):
+            continue
+        shared_palette = palette(colors)
+        suffix = "-dark" if theme == "dark" else ""
+        for name, story in selected.items():
+            validate(story)
+            frames = [render(story, colors, index / FRAME_COUNT).quantize(palette=shared_palette, dither=Image.Dither.NONE)
+                      for index in range(FRAME_COUNT)]
+            destination = options.output / f"{name}{suffix}.gif"
+            frames[0].save(destination, save_all=True, append_images=frames[1:], duration=FRAME_DURATION,
+                           loop=0, optimize=True, disposal=1)
+            render(story, colors, static=True).save(options.output / f"{name}{suffix}.png")
+            print(f"{destination.name}: {destination.stat().st_size / 1024:.0f} KiB")
 
 
 if __name__ == "__main__":
