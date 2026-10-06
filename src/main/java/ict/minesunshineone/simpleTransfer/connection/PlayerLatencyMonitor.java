@@ -148,13 +148,21 @@ public class PlayerLatencyMonitor {
         }
 
         // 添加记录
-        List<LatencyRecord> snapshot;
+        long[] snapshot;
         synchronized (history) {
             history.add(new LatencyRecord(latency));
             while (history.size() > LATENCY_HISTORY_SIZE) {
                 history.remove(0);
             }
-            snapshot = List.copyOf(history);
+            Long lastWarning = lastPingWarningTime.get(uuid);
+            if (history.size() < MIN_SAMPLES_FOR_WARNING
+                    || (lastWarning != null && System.currentTimeMillis() - lastWarning < PING_WARNING_COOLDOWN)) {
+                return;
+            }
+            snapshot = new long[history.size()];
+            for (int sampleIndex = 0; sampleIndex < snapshot.length; sampleIndex++) {
+                snapshot[sampleIndex] = history.get(sampleIndex).latency;
+            }
         }
         checkAndSendLatencyReport(player, snapshot, currentRoute);
     }
@@ -170,112 +178,63 @@ public class PlayerLatencyMonitor {
      * 
      * 参考：Azure Network Monitoring, TCP/IP Performance Tuning
      */
-    private void checkAndSendLatencyReport(Player player, List<LatencyRecord> history, String currentRoute) {
+    private void checkAndSendLatencyReport(Player player, long[] history, String currentRoute) {
         UUID uuid = player.getUniqueId();
-
-        // ===== 步骤1：基础条件检查 =====
-        if (history.size() < MIN_SAMPLES_FOR_WARNING) {
-            return; // 样本不足，等待更多数据
-        }
-
-        // 检查警告冷却时间（避免频繁骚扰）
         Long lastWarningTime = lastPingWarningTime.get(uuid);
         long currentTime = System.currentTimeMillis();
-        if (lastWarningTime != null && (currentTime - lastWarningTime) < PING_WARNING_COOLDOWN) {
-            return; // 冷却中，跳过
+        if (history.length < MIN_SAMPLES_FOR_WARNING
+                || (lastWarningTime != null && currentTime - lastWarningTime < PING_WARNING_COOLDOWN)) {
+            return;
         }
-
-        // ===== 步骤2：异常值过滤（基于 P95 百分位数）=====
-        List<Long> validLatencies = new ArrayList<>();
         long sum = 0;
         long max = 0;
         long min = Long.MAX_VALUE;
-
-        for (LatencyRecord record : history) {
-            long latency = record.latency;
-
-                if (latency > 0) {
-                validLatencies.add(latency);
-                sum += latency;
-                max = Math.max(max, latency);
-                min = Math.min(min, latency);
-            }
-        }
-
-        // 过滤后样本不足
-        if (validLatencies.size() < MIN_SAMPLES_FOR_WARNING) {
-            return;
-        }
-
-        // ===== 步骤3：统计学分析 =====
-        double avgLatency = (double) sum / validLatencies.size();
-
-        // 计算标准差（衡量延迟稳定性）
-        double variance = 0;
-        for (long latency : validLatencies) {
-            variance += Math.pow(latency - avgLatency, 2);
-        }
-        double stdDev = Math.sqrt(variance / validLatencies.size());
-        double coefficientOfVariation = stdDev / avgLatency; // 变异系数
-
-        // ===== 步骤4：高延迟检测 =====
         int highLatencyCount = 0;
         int criticalLatencyCount = 0;
-
-        for (long latency : validLatencies) {
-            if (latency > configManager.getPingThreshold()) {
+        int threshold = configManager.getPingThreshold();
+        for (long latency : history) {
+            sum += latency;
+            max = Math.max(max, latency);
+            min = Math.min(min, latency);
+            if (latency > threshold) {
                 highLatencyCount++;
                 if (latency > CRITICAL_LATENCY_THRESHOLD) {
                     criticalLatencyCount++;
                 }
             }
         }
-
-        double highLatencyRatio = (double) highLatencyCount / validLatencies.size();
-
-        // ===== 步骤5：智能判断是否发送警告 =====
-        boolean shouldAlert = false;
-        String alertLevel = "WARNING";
-
-        // 条件1：持续性高延迟（占比 >= 60% 且次数 >= 12）
-        if (highLatencyRatio >= HIGH_LATENCY_RATIO && highLatencyCount >= HIGH_LATENCY_COUNT_THRESHOLD) {
-            shouldAlert = true;
+        double avgLatency = (double) sum / history.length;
+        double variance = 0;
+        for (long latency : history) {
+            double difference = latency - avgLatency;
+            variance += difference * difference;
         }
-
-        // 条件2：严重延迟（即使占比不高，但有多次极高延迟）
+        double stdDev = Math.sqrt(variance / history.length);
+        double coefficientOfVariation = stdDev / avgLatency;
+        double highLatencyRatio = (double) highLatencyCount / history.length;
+        boolean shouldAlert = highLatencyRatio >= HIGH_LATENCY_RATIO && highLatencyCount >= HIGH_LATENCY_COUNT_THRESHOLD;
+        String alertLevel = "WARNING";
         if (criticalLatencyCount >= 5) {
             shouldAlert = true;
             alertLevel = "CRITICAL";
         }
-
-        // 条件3：延迟不稳定（变异系数过大，表示波动剧烈）
-        if (coefficientOfVariation > LATENCY_VARIANCE_THRESHOLD && avgLatency > configManager.getPingThreshold()
-                && highLatencyCount >= 3) {
+        if (coefficientOfVariation > LATENCY_VARIANCE_THRESHOLD && avgLatency > threshold && highLatencyCount >= 3) {
             shouldAlert = true;
             alertLevel = "UNSTABLE";
         }
-
-        // ===== 步骤6：发送警告 =====
-        if (shouldAlert) {
-            sendLatencyReport(player, Math.round(avgLatency), highLatencyCount, currentRoute);
-
-            // 记录警告时间
-            lastPingWarningTime.put(uuid, currentTime);
-
-            // 详细日志（调试模式）
-            logDebug(
-                    "延迟警告 [{}] → {} | 平均: {}ms | 标准差: {}ms | 变异系数: {} | 高延迟: {}/{} ({}%) | 范围: {}-{}ms",
-                    alertLevel,
-                    player.getUsername(),
-                    avgLatency,
-                    stdDev,
-                    coefficientOfVariation,
-                    highLatencyCount,
-                    validLatencies.size(),
-                    highLatencyRatio * 100,
-                    min,
-                    max);
+        if (!shouldAlert) {
+            return;
         }
+        boolean reserved = lastWarningTime == null
+                ? lastPingWarningTime.putIfAbsent(uuid, currentTime) == null
+                : lastPingWarningTime.replace(uuid, lastWarningTime, currentTime);
+        if (!reserved) {
+            return;
+        }
+        sendLatencyReport(player, Math.round(avgLatency), highLatencyCount, currentRoute);
+        logDebug("延迟警告 [{}] → {} | 平均: {}ms | 标准差: {}ms | 变异系数: {} | 高延迟: {}/{} ({}%) | 范围: {}-{}ms",
+                alertLevel, player.getUsername(), avgLatency, stdDev, coefficientOfVariation,
+                highLatencyCount, history.length, highLatencyRatio * 100, min, max);
     }
 
     /**

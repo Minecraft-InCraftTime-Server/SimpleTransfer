@@ -69,6 +69,9 @@ public final class SimpleTransfer {
     @Subscribe
     public void onProxyShutdown(ProxyShutdownEvent event) {
         server.getEventManager().unregisterListeners(this);
+        if (pingMonitor != null) {
+            pingMonitor.stop();
+        }
         if (loginMiddleware != null) {
             loginMiddleware.shutdown();
         }

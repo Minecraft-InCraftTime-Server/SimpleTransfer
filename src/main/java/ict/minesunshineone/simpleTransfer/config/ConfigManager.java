@@ -7,6 +7,7 @@ import org.spongepowered.configurate.hocon.HoconConfigurationLoader;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
@@ -63,7 +64,7 @@ public class ConfigManager {
             int timeout = positive(protection.node("timeout").get(Integer.class, 4000), "timeout");
             int memoryDuration = positive(protection.node("failure_memory_duration").get(Integer.class, 300),
                     "failure_memory_duration");
-            Snapshot loaded = new Snapshot(servers, rules, rulesFile, pingThreshold,
+            Snapshot loaded = new Snapshot(servers, indexServers(servers), rules, rulesFile, pingThreshold,
                     positive(settings.node("check_interval").get(Integer.class, 30), "check_interval"),
                     settings.node("ping_monitor_enabled").getBoolean(true),
                     settings.node("warning_message").getString("您的延迟较高 ({ping}ms)"),
@@ -87,7 +88,7 @@ public class ConfigManager {
         Snapshot current = snapshot;
         try {
             List<TransferRule> rules = RulesLoader.load(dataDirectory, current.rulesFile(), logger, current.debugMode());
-            Snapshot loaded = new Snapshot(current.servers(), rules, current.rulesFile(), current.pingThreshold(), current.checkInterval(),
+            Snapshot loaded = new Snapshot(current.servers(), current.endpoints(), rules, current.rulesFile(), current.pingThreshold(), current.checkInterval(),
                     current.pingMonitorEnabled(), current.warningMessage(), current.debugMode(),
                     current.rulesEnabled(), current.welcomeMessageEnabled(), current.startupBannerEnabled(), current.minProtocolVersion(),
                     current.protectionEnabled(), current.fallbackServer(), current.timeout(), current.memoryDuration());
@@ -109,7 +110,7 @@ public class ConfigManager {
                 ConfigurationNode server = entry.getValue();
                 String host = server.node("host").get(String.class, "");
                 int port = server.node("port").get(Integer.class, 25565);
-if (name.length() > 50 || !name.matches("[a-z0-9_-]+") || List.of("st", "transfer", "simpletransfer").contains(name)
+                if (name.length() > 50 || !name.matches("[a-z0-9_-]+") || List.of("st", "transfer", "simpletransfer").contains(name)
                         || host.isBlank() || host.chars().anyMatch(Character::isWhitespace)
                         || port < 1 || port > 65535 || servers.containsKey(name)) {
                     throw new IOException("线路名称、地址或端口无效，或线路重复: " + name);
@@ -122,6 +123,12 @@ if (name.length() > 50 || !name.matches("[a-z0-9_-]+") || List.of("st", "transfe
             throw new IOException("至少需要配置一条线路");
         }
         return Collections.unmodifiableMap(servers);
+    }
+
+    private static Map<Endpoint, String> indexServers(Map<String, ServerInfo> servers) {
+        Map<Endpoint, String> endpoints = new LinkedHashMap<>();
+        servers.forEach((route, server) -> endpoints.putIfAbsent(new Endpoint(server.getHost(), server.getPort()), route));
+        return Map.copyOf(endpoints);
     }
 
     private static void validateRules(Snapshot loaded) throws IOException {
@@ -149,6 +156,10 @@ if (name.length() > 50 || !name.matches("[a-z0-9_-]+") || List.of("st", "transfe
 
     public Map<String, ServerInfo> getTransferServers() { return snapshot.servers(); }
 
+    public String findConnectedRoute(InetSocketAddress address) {
+        return snapshot.endpoints().get(new Endpoint(address.getHostString(), address.getPort()));
+    }
+
     public List<TransferRule> getTransferRules() { return snapshot.rules(); }
     public int getPingThreshold() { return snapshot.pingThreshold(); }
     public int getCheckInterval() { return snapshot.checkInterval(); }
@@ -164,7 +175,19 @@ if (name.length() > 50 || !name.matches("[a-z0-9_-]+") || List.of("st", "transfe
     public int getTransferTimeout() { return snapshot.timeout(); }
     public int getFailureMemoryDuration() { return snapshot.memoryDuration(); }
 
-    private record Snapshot(Map<String, ServerInfo> servers, List<TransferRule> rules, String rulesFile,
+    private record Endpoint(String host, int port) {
+        private Endpoint {
+            StringBuilder normalized = new StringBuilder(host.length());
+            for (int offset = 0; offset < host.length();) {
+                int character = host.codePointAt(offset);
+                normalized.appendCodePoint(Character.toLowerCase(Character.toUpperCase(character)));
+                offset += Character.charCount(character);
+            }
+            host = normalized.toString();
+        }
+    }
+
+    private record Snapshot(Map<String, ServerInfo> servers, Map<Endpoint, String> endpoints, List<TransferRule> rules, String rulesFile,
                             int pingThreshold, int checkInterval, boolean pingMonitorEnabled, String warningMessage,
                             boolean debugMode, boolean rulesEnabled, boolean welcomeMessageEnabled, boolean startupBannerEnabled,
                             int minProtocolVersion, boolean protectionEnabled, String fallbackServer,

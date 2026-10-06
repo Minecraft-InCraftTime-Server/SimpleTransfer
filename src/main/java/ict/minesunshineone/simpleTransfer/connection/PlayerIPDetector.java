@@ -49,7 +49,6 @@ public class PlayerIPDetector {
     private synchronized void initFloodgateReflection() {
         if (floodgateInitAttempted)
             return;
-        floodgateInitAttempted = true;
         try {
             floodgateApiClass = Class.forName("org.geysermc.floodgate.api.FloodgateApi");
             floodgateGetInstance = floodgateApiClass.getMethod("getInstance");
@@ -64,6 +63,8 @@ public class PlayerIPDetector {
             logDebug("未检测到 Floodgate API，跳过 Geyser 绕过功能");
         } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException e) {
             logger.warn("尝试初始化 Floodgate 反射接口时出错，将禁用 Geyser 绕过：{}", e.getMessage());
+        } finally {
+            floodgateInitAttempted = true;
         }
     }
 

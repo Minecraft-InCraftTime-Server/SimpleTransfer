@@ -9,9 +9,11 @@ import org.slf4j.Logger;
 
 import java.time.Duration;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -21,6 +23,7 @@ import java.util.function.Supplier;
 public final class PlayerRouteManager {
     private final Logger logger;
     private final DatabaseManager database;
+    private final Set<CompletableFuture<Boolean>> pending = ConcurrentHashMap.newKeySet();
     private final Cache<UUID, Optional<String>> routes = Caffeine.newBuilder()
             .maximumSize(10000).expireAfterAccess(Duration.ofMinutes(30)).build();
     private final ExecutorService executor = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
@@ -70,21 +73,28 @@ public final class PlayerRouteManager {
     public Optional<String> getLastKnownUsername(UUID uuid) { return database.getLastUsername(uuid); }
 
     private CompletableFuture<Boolean> submit(Supplier<Boolean> task) {
+        CompletableFuture<Boolean> future = new CompletableFuture<>();
+        pending.add(future);
+        future.whenComplete((saved, exception) -> pending.remove(future));
         try {
-            return CompletableFuture.supplyAsync(task, executor).handle((saved, exception) -> {
-                if (exception != null) {
+            executor.execute(() -> {
+                boolean saved;
+                try {
+                    saved = Boolean.TRUE.equals(task.get());
+                    if (!saved) {
+                        logger.warn("线路数据未保存，请检查数据库状态");
+                    }
+                } catch (Throwable exception) {
                     logger.error("异步线路数据操作失败", exception);
-                    return false;
+                    saved = false;
                 }
-                if (!saved) {
-                    logger.warn("线路数据未保存，请检查数据库状态");
-                }
-                return saved;
+                future.complete(saved);
             });
         } catch (RejectedExecutionException exception) {
             logger.warn("线路数据库写入队列已满或正在关闭");
-            return CompletableFuture.completedFuture(false);
+            future.complete(false);
         }
+        return future;
     }
 
     public void shutdown() {
@@ -96,6 +106,8 @@ public final class PlayerRouteManager {
         } catch (InterruptedException exception) {
             executor.shutdownNow();
             Thread.currentThread().interrupt();
+        } finally {
+            pending.forEach(future -> future.complete(false));
         }
     }
 }

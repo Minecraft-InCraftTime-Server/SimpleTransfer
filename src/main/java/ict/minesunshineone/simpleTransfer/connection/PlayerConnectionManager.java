@@ -11,7 +11,6 @@ import org.slf4j.Logger;
 
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
-import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -54,6 +53,9 @@ public final class PlayerConnectionManager {
     public void onPlayerDisconnect(Player player) {
         UUID uuid = player.getUniqueId();
         transfers.onDisconnect(player);
+        if (proxy.getPlayer(uuid).filter(current -> current != player).isPresent()) {
+            return;
+        }
         latency.onPlayerDisconnect(uuid);
         ipDetector.onPlayerDisconnect(uuid);
     }
@@ -69,16 +71,13 @@ public final class PlayerConnectionManager {
     public PlayerLatencyMonitor.LatencyStatistics getLatencyStatistics(UUID uuid) { return latency.getLatencyStatistics(uuid); }
 
     public void recordLatency(Player player, long ping) {
-        if (!isFloodgatePlayer(player.getUniqueId())) {
+        if (ping > 0 && isPingMonitorEnabled(player.getUniqueId()) && !isFloodgatePlayer(player.getUniqueId())) {
             latency.recordLatency(player, ping, findConnectedRoute(player));
         }
     }
 
     public String findConnectedRoute(Player player) {
-        return player.getVirtualHost().flatMap(address -> config.getTransferServers().entrySet().stream()
-                .filter(entry -> entry.getValue().getHost().equalsIgnoreCase(address.getHostString())
-                        && entry.getValue().getPort() == address.getPort())
-                .map(Map.Entry::getKey).findFirst()).orElse(null);
+        return player.getVirtualHost().map(config::findConnectedRoute).orElse(null);
     }
 
     public String getCurrentRoute(UUID uuid) {
@@ -142,6 +141,7 @@ public final class PlayerConnectionManager {
     }
 
     public void shutdown() {
+        transfers.shutdown();
         routes.shutdown();
         database.close();
         geoIP.close();

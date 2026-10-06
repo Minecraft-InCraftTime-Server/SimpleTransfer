@@ -53,8 +53,6 @@ public final class PlayerConnectionListener {
     public void onDisconnect(DisconnectEvent event) {
         Player player = event.getPlayer();
         logins.onPlayerDisconnect(player);
-        if (proxy.getPlayer(player.getUniqueId()).filter(current -> current != player).isEmpty()) {
-            connections.onPlayerDisconnect(player);
-        }
+        connections.onPlayerDisconnect(player);
     }
 }
