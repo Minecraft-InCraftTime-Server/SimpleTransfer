@@ -66,7 +66,7 @@ class TransferServiceAndMiddlewareTest {
     }
 
     @Test
-    void transferServiceGuardsVersionsPermissionsNormalizationPreTransferValueMatchAndCancellation() {
+    void transferServiceGuardsVersionsPermissionsNormalizationAndRequestSpecificCancellation() {
         UUID id = UUID.randomUUID();
         lenient().when(config.getTransferServers()).thenReturn(sampleServers());
         lenient().when(config.getMinProtocolVersion()).thenReturn(766);
@@ -122,13 +122,10 @@ class TransferServiceAndMiddlewareTest {
         assertEquals(TransferService.Result.SUBMITTED, service.transfer(player, "  DX ", false));
         assertTrue(service.isInProgress(id));
 
-        PreTransferEvent cancelledEvent = mock(PreTransferEvent.class);
-        PreTransferEvent.TransferResult deniedResult = mock(PreTransferEvent.TransferResult.class);
-        when(cancelledEvent.player()).thenReturn(player);
-        // Distinct InetSocketAddress instance with uppercase & trailing dot -> matched by value!
-        when(cancelledEvent.originalAddress()).thenReturn(InetSocketAddress.createUnresolved("DX.EXAMPLE.TOP.", 25565));
-        when(cancelledEvent.getResult()).thenReturn(deniedResult);
-        when(deniedResult.isAllowed()).thenReturn(false);
+        ArgumentCaptor<InetSocketAddress> addrCaptor = ArgumentCaptor.forClass(InetSocketAddress.class);
+        verify(player).transferToHost(addrCaptor.capture());
+        PreTransferEvent cancelledEvent = new PreTransferEvent(player, addrCaptor.getValue());
+        cancelledEvent.setResult(PreTransferEvent.TransferResult.denied());
 
         service.onPreTransfer(cancelledEvent);
         assertFalse(service.isInProgress(id));
@@ -139,22 +136,15 @@ class TransferServiceAndMiddlewareTest {
         assertTrue(service.isInProgress(id));
         assertEquals(TransferService.Result.BUSY, service.transfer(player, "dx", false));
 
-        ArgumentCaptor<InetSocketAddress> addrCaptor = ArgumentCaptor.forClass(InetSocketAddress.class);
         verify(player, times(2)).transferToHost(addrCaptor.capture());
         InetSocketAddress submittedAddr = addrCaptor.getValue();
         assertEquals("dx.example.top", submittedAddr.getHostString());
         assertEquals(25565, submittedAddr.getPort());
 
-        // PreTransferEvent allowed with a NEW InetSocketAddress instance -> value match succeeds
-        InetSocketAddress copyAddr = InetSocketAddress.createUnresolved("DX.EXAMPLE.TOP", 25565);
-        assertNotSame(submittedAddr, copyAddr);
-        PreTransferEvent preEvent = mock(PreTransferEvent.class);
-        PreTransferEvent.TransferResult allowedResult = mock(PreTransferEvent.TransferResult.class);
-        when(preEvent.player()).thenReturn(player);
-        when(preEvent.originalAddress()).thenReturn(copyAddr);
-        when(preEvent.getResult()).thenReturn(allowedResult);
-        when(allowedResult.isAllowed()).thenReturn(true);
-        when(allowedResult.address()).thenReturn(copyAddr);
+        // The original address identifies the request, but an equivalent result address is valid.
+        PreTransferEvent preEvent = new PreTransferEvent(player, submittedAddr);
+        preEvent.setResult(PreTransferEvent.TransferResult.transferTo(
+                InetSocketAddress.createUnresolved("DX.EXAMPLE.TOP.", 25565)));
 
         service.onPreTransfer(preEvent);
         verify(routes).recordRoute(player, "dx");
@@ -175,9 +165,45 @@ class TransferServiceAndMiddlewareTest {
         verify(failures).recordServerFailure(id, "dx");
         verify(player).sendMessage(any(Component.class));
 
+        // A delayed denial for the expired request must not consume a same-endpoint retry.
+        verify(player).transferToHost(addrCaptor.capture());
+        PreTransferEvent stale = new PreTransferEvent(player, addrCaptor.getValue());
+        stale.setResult(PreTransferEvent.TransferResult.denied());
+        assertEquals(TransferService.Result.SUBMITTED, service.transfer(player, "dx", false));
+        service.onPreTransfer(stale);
+        assertTrue(service.isInProgress(id));
+        verify(player, times(2)).transferToHost(addrCaptor.capture());
+        service.onPreTransfer(new PreTransferEvent(player, addrCaptor.getValue()));
+        verify(routes, times(2)).recordRoute(player, "dx");
+
         // Shutdown prevents further transfers
         service.shutdown();
         assertEquals(TransferService.Result.UNAVAILABLE, service.inspect(player, "dx", false));
+    }
+
+    @Test
+    void unavailableGeoBlocksOnlyWhenReachedByRuleOrder() throws Exception {
+        UUID id = UUID.randomUUID();
+        when(player.getUniqueId()).thenReturn(id);
+        when(player.isActive()).thenReturn(true);
+        when(config.isRulesEnabled()).thenReturn(true);
+        TransferRule geo = new TransferRule(true, "geo", Map.of("country", "中国"), Map.of("reject", "拒绝"), LOGGER, false);
+        TransferRule skip = new TransferRule(true, "host", Map.of("hostname", "main.test"), Map.of("skip", true), LOGGER, false);
+        when(connections.createPlayerContext(player)).thenReturn(
+                new TransferRule.PlayerContext(null, null, null, false, id, "main.test", 25565, true));
+        PlayerLoginMiddleware middleware = new PlayerLoginMiddleware(LOGGER, config, connections);
+        try {
+            when(config.getTransferRules()).thenReturn(List.of(geo, skip));
+            var result = middleware.processPlayerLogin(player).get(5, TimeUnit.SECONDS);
+            assertEquals(PlayerLoginMiddleware.LoginState.REJECTED, result.getFinalState());
+            assertTrue(result.getRejectReason().contains("稍后重试"));
+            verify(connections, never()).shouldAutoTransferToHistory(any());
+            when(config.getTransferRules()).thenReturn(List.of(skip, geo));
+            assertEquals(PlayerLoginMiddleware.LoginState.COMPLETED,
+                    middleware.processPlayerLogin(player).get(5, TimeUnit.SECONDS).getFinalState());
+        } finally {
+            middleware.shutdown();
+        }
     }
 
     @Test

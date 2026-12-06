@@ -15,6 +15,7 @@ import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.TextDecoration;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -96,11 +97,20 @@ public class ListSubCommand extends AbstractSubCommand {
                 ? configManager.getFallbackServer()
                 : null;
 
+        Map<String, Integer> counts = new HashMap<>();
+        if (server != null) {
+            for (Player online : server.getAllPlayers()) {
+                String route = connectionManager.findConnectedRoute(online);
+                if (route != null) {
+                    counts.merge(route, 1, Integer::sum);
+                }
+            }
+        }
         for (Map.Entry<String, ServerInfo> entry : visibleServers.entrySet()) {
             String route = entry.getKey();
             ServerInfo info = entry.getValue();
             showServerEntry(source, route, info, route.equals(currentRoute),
-                    route.equals(fallbackRoute), countPlayersOnRoute(server, route), admin, interactive);
+                    route.equals(fallbackRoute), counts.getOrDefault(route, 0), admin, interactive);
         }
 
         sendDivider(source);

@@ -23,6 +23,20 @@ class PlayerLatencyMonitorTest {
     @Mock Player player;
 
     @Test
+    void onlineSessionResumesSamplingAfterExtendedPause() {
+        var clock = new java.util.concurrent.atomic.AtomicLong();
+        var monitor = new PlayerLatencyMonitor(LOGGER, config, ipDetector, clock::get);
+        UUID id = UUID.randomUUID();
+        when(player.getUniqueId()).thenReturn(id);
+        monitor.initializePlayer(id);
+        clock.addAndGet(java.time.Duration.ofHours(7).toMillis()); // no sampling during global pause
+        monitor.recordLatency(player, 55, "dx");
+        assertEquals(1, monitor.getLatencyStatistics(id).sampleCount);
+        monitor.onPlayerDisconnect(id);
+        assertFalse(monitor.isInitialized(id));
+    }
+
+    @Test
     void togglesPreferenceAndPreservesAcrossDisconnectAndClearsOnShutdown() {
         PlayerLatencyMonitor monitor = new PlayerLatencyMonitor(LOGGER, config, ipDetector);
         UUID id = UUID.randomUUID();

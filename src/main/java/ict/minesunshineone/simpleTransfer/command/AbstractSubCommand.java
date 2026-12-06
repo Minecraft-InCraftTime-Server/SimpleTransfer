@@ -191,23 +191,6 @@ public abstract class AbstractSubCommand implements SubCommand {
                 .toList();
     }
 
-    protected int countPlayersOnRoute(ProxyServer server, String routeName) {
-        if (server == null) {
-            return 0;
-        }
-        Collection<Player> players = server.getAllPlayers();
-        if (players == null || players.isEmpty()) {
-            return 0;
-        }
-        int count = 0;
-        for (Player player : players) {
-            if (routeName.equals(connectionManager.findConnectedRoute(player))) {
-                count++;
-            }
-        }
-        return count;
-    }
-
     // ========== 异步调度工具（避免阻塞命令线程，并兼容无 Scheduler 的测试环境） ==========
 
     protected void runAsync(ProxyServer server, Object plugin, Runnable task) {

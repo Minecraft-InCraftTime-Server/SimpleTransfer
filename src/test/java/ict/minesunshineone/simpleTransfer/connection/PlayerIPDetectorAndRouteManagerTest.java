@@ -16,6 +16,7 @@ import org.slf4j.LoggerFactory;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -30,6 +31,20 @@ class PlayerIPDetectorAndRouteManagerTest {
     @Mock ConfigManager config;
     @Mock GeoIPManager geoIP;
     @Mock Player player;
+
+    @Test
+    void distinguishesMissingDatabaseFromReadyDatabaseWithoutAMatch() throws Exception {
+        PlayerIPDetector detector = new PlayerIPDetector(LOGGER, config, geoIP);
+        when(player.isActive()).thenReturn(true);
+        when(player.getUniqueId()).thenReturn(UUID.randomUUID());
+        when(player.getRemoteAddress()).thenReturn(new InetSocketAddress(InetAddress.getByName("8.8.8.8"), 12345));
+        when(geoIP.isAvailable()).thenReturn(false, true);
+        TransferRule rule = new TransferRule(true, "country", Map.of("country", "中国"), Map.of("skip", true), LOGGER, false);
+        detector.detectIPInfo(player);
+        assertEquals(TransferRule.Match.GEO_UNAVAILABLE, rule.evaluate(detector.createPlayerContext(player)));
+        detector.detectIPInfo(player);
+        assertEquals(TransferRule.Match.NO, rule.evaluate(detector.createPlayerContext(player)));
+    }
 
     @Test
     void detectsDomesticOverseasLanAndLinkLocalIpInfoAndCleansUpOnDisconnect() throws Exception {

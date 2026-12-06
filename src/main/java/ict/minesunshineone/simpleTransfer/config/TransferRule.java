@@ -111,27 +111,26 @@ public class TransferRule {
     public String executeAction() { return resolvedAction; }
     public String getRejectReason() { return rejectReason; }
 
+    public enum Match { YES, NO, GEO_UNAVAILABLE }
+
     public boolean matches(PlayerContext context) {
-        if (!enabled || hasUnknownCondition || context == null) {
-            return false;
+        return evaluate(context) == Match.YES;
+    }
+
+    public Match evaluate(PlayerContext context) {
+        if (!enabled || hasUnknownCondition || context == null
+                || (expectedHasHistory != null && context.hasHistory() != expectedHasHistory)
+                || (expectedUuids != null && (context.getUuid() == null || !expectedUuids.contains(context.getUuid())))
+                || (hostnameMatcher != null && !hostnameMatcher.matches(context.getVirtualHost(), context.getPort(),
+                        debugMode ? logger : null, name))) {
+            return Match.NO;
         }
-        if (expectedHasHistory != null && context.hasHistory() != expectedHasHistory) {
-            return false;
+        if (context.geoUnavailable && (countryMatcher != null || provinceMatcher != null || ispMatcher != null)) {
+            return Match.GEO_UNAVAILABLE;
         }
-        if (expectedUuids != null && (context.getUuid() == null || !expectedUuids.contains(context.getUuid()))) {
-            return false;
-        }
-        if (countryMatcher != null && !countryMatcher.matches(context.getCountry())) {
-            return false;
-        }
-        if (provinceMatcher != null && !provinceMatcher.matches(context.getProvince())) {
-            return false;
-        }
-        if (ispMatcher != null && !ispMatcher.matches(context.getIsp())) {
-            return false;
-        }
-        return hostnameMatcher == null
-                || hostnameMatcher.matches(context.getVirtualHost(), context.getPort(), debugMode ? logger : null, name);
+        return (countryMatcher == null || countryMatcher.matches(context.getCountry()))
+                && (provinceMatcher == null || provinceMatcher.matches(context.getProvince()))
+                && (ispMatcher == null || ispMatcher.matches(context.getIsp())) ? Match.YES : Match.NO;
     }
 
     private static List<String> splitPipe(String input) {
@@ -282,9 +281,16 @@ public class TransferRule {
         private final UUID uuid;
         private final String virtualHost;
         private final int port;
+        private final boolean geoUnavailable;
 
         public PlayerContext(String country, String province, String isp, boolean hasHistory, UUID uuid,
                 String virtualHost, int port) {
+            this(country, province, isp, hasHistory, uuid, virtualHost, port, false);
+        }
+
+        public PlayerContext(String country, String province, String isp, boolean hasHistory, UUID uuid,
+                String virtualHost, int port, boolean geoUnavailable) {
+            this.geoUnavailable = geoUnavailable;
             this.country = country;
             this.province = province;
             this.isp = isp;

@@ -114,9 +114,9 @@ public class PlayerIPDetector {
     /**
      * 检测IP信息（在异步登录线程中执行）
      */
-    public void detectIPInfo(Player player) {
+    public IPInfo detectIPInfo(Player player) {
         if (player == null || !player.isActive()) {
-            return;
+            return null;
         }
         UUID uuid = player.getUniqueId();
 
@@ -124,14 +124,20 @@ public class PlayerIPDetector {
             InetSocketAddress remoteAddress = player.getRemoteAddress();
             InetAddress address = remoteAddress == null ? null : remoteAddress.getAddress();
             if (address == null) {
-                return;
+                return null;
             }
 
             // 使用 GeoIP 检测地理位置
             IPInfo info = new IPInfo();
 
             // 获取详细地理位置信息（包括国家、省份、城市、运营商）
+            // Snapshot readiness before lookup so publication during login never turns a missing
+            // database into a definitive negative match. A fresh login will sample it again.
+            info.geoUnavailable = GeoIPManager.supportsLookup(address) && !geoIPManager.isAvailable();
             GeoIPManager.Location locationInfo = geoIPManager.lookup(address);
+            if (locationInfo != null) {
+                info.geoUnavailable = false;
+            }
             String countryName = locationInfo == null ? null : locationInfo.country();
             String countryCode = "中国".equals(countryName) ? "CN" : countryName;
             String province = locationInfo == null ? null : locationInfo.province();
@@ -171,8 +177,10 @@ public class PlayerIPDetector {
                         player.getUsername(), location, info.isp, address.getHostAddress());
             }
 
+            return info;
         } catch (Exception e) {
             logger.error("IP检测失败 {}: {}", player.getUsername(), e.getMessage());
+            return null;
         }
     }
 
@@ -290,7 +298,8 @@ public class PlayerIPDetector {
                 false, // hasHistory - 由调用方设置
                 uuid,
                 hostname,
-                port);
+                port,
+                info.geoUnavailable);
     }
 
     /**
@@ -324,6 +333,7 @@ public class PlayerIPDetector {
         public String city;
         public String isp;
         public boolean isForeign; // 是否为海外玩家（用于延迟监控豁免）
+        boolean geoUnavailable;
         String formattedLocation;
     }
 }

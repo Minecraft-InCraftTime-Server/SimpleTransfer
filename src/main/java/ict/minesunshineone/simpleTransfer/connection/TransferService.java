@@ -182,7 +182,9 @@ public final class TransferService {
         Player player = event.player();
         UUID uuid = player.getUniqueId();
         Request request = requests.get(uuid);
-        if (request == null || request.player != player || !isSameEndpoint(request.address, event.originalAddress())) {
+        // Velocity retains the object passed to transferToHost as originalAddress. Each
+        // submission creates a fresh address, including retries to the exact same endpoint.
+        if (request == null || request.player != player || request.address != event.originalAddress()) {
             return;
         }
         if (stopped || !player.isActive()) {

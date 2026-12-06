@@ -171,7 +171,13 @@ public final class CheckSubCommand extends AbstractSubCommand {
                     if (rule.isEnabled()) {
                         enabledScanned++;
                     }
-                    if (context != null && rule.matches(context)) {
+                    TransferRule.Match match = rule.evaluate(context);
+                    if (match == TransferRule.Match.GEO_UNAVAILABLE) {
+                        matchedRule = true;
+                        sendKeyValue(source, "决策动作", "地区路由数据不可用，登录需稍后重试", Messages.WARNING);
+                        break;
+                    }
+                    if (match == TransferRule.Match.YES) {
                         matchedRule = true;
                         int priority = i + 1;
                         Component ruleLabel = Component.text("#" + priority + " " + rule.getName(), Messages.WARNING);

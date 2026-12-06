@@ -16,6 +16,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
 
 /**
  * 玩家延迟监控器
@@ -27,13 +29,13 @@ import java.util.UUID;
  */
 public class PlayerLatencyMonitor {
 
+    private final LongSupplier nowMillis;
     private final Logger logger;
     private final ConfigManager configManager;
     private final PlayerIPDetector ipDetector; // 依赖IP检测器获取运营商信息
 
-    // 玩家延迟记录 UUID -> 固定大小环形缓冲区（有界 + 过期保护，防止异常场景泄漏）
-    private final Map<UUID, LatencyWindow> latencyHistory = Caffeine.newBuilder()
-            .maximumSize(10000).expireAfterAccess(Duration.ofHours(6)).<UUID, LatencyWindow>build().asMap();
+    // 会话状态只在断开或关闭时回收；暂停采样不能使在线会话失效。
+    private final Map<UUID, LatencyWindow> latencyHistory = new ConcurrentHashMap<>();
 
     // 玩家延迟监控开关 UUID -> 是否启用（默认启用）
     private final Map<UUID, Boolean> pingMonitorEnabled = Caffeine.newBuilder()
@@ -41,10 +43,6 @@ public class PlayerLatencyMonitor {
 
     // 玩家最后一次收到延迟警告的时间 UUID -> 时间戳(毫秒)
     private final Map<UUID, Long> lastPingWarningTime = Caffeine.newBuilder()
-            .maximumSize(10000).expireAfterAccess(Duration.ofHours(6)).<UUID, Long>build().asMap();
-
-    // 玩家登录时间 UUID -> 时间戳(毫秒) - 用于延迟监控延迟启动
-    private final Map<UUID, Long> playerLoginTime = Caffeine.newBuilder()
             .maximumSize(10000).expireAfterAccess(Duration.ofHours(6)).<UUID, Long>build().asMap();
 
     // ========== 延迟监控性能优化参数（基于网络监控最佳实践）==========
@@ -69,6 +67,11 @@ public class PlayerLatencyMonitor {
 
     public PlayerLatencyMonitor(Logger logger, ConfigManager configManager,
             PlayerIPDetector ipDetector) {
+        this(logger, configManager, ipDetector, System::currentTimeMillis);
+    }
+
+    PlayerLatencyMonitor(Logger logger, ConfigManager configManager, PlayerIPDetector ipDetector, LongSupplier nowMillis) {
+        this.nowMillis = nowMillis;
         this.logger = logger;
         this.configManager = configManager;
         this.ipDetector = ipDetector;
@@ -81,8 +84,7 @@ public class PlayerLatencyMonitor {
         if (uuid == null) {
             return;
         }
-        latencyHistory.put(uuid, new LatencyWindow());
-        playerLoginTime.put(uuid, System.currentTimeMillis());
+        latencyHistory.put(uuid, new LatencyWindow(nowMillis.getAsLong()));
         lastPingWarningTime.remove(uuid);
         pingMonitorEnabled.putIfAbsent(uuid, Boolean.TRUE);
     }
@@ -95,14 +97,12 @@ public class PlayerLatencyMonitor {
             return;
         }
         latencyHistory.remove(uuid);
-        playerLoginTime.remove(uuid);
         lastPingWarningTime.remove(uuid);
         // 注意：不清理 pingMonitorEnabled，让设置在重连后依然生效
     }
 
     void shutdown() {
         latencyHistory.clear();
-        playerLoginTime.clear();
         lastPingWarningTime.clear();
         pingMonitorEnabled.clear();
     }
@@ -145,13 +145,13 @@ public class PlayerLatencyMonitor {
             return false;
         }
 
-        Long loginTime = playerLoginTime.get(uuid);
-        if (loginTime == null) {
+        LatencyWindow window = latencyHistory.get(uuid);
+        if (window == null) {
             return false;
         }
 
         // 登录10秒后才开始监控
-        return (System.currentTimeMillis() - loginTime) >= PING_MONITOR_DELAY;
+        return (nowMillis.getAsLong() - window.loginTime) >= PING_MONITOR_DELAY;
     }
 
     /**
@@ -380,6 +380,11 @@ public class PlayerLatencyMonitor {
      * 固定容量原始类型环形缓冲区（零样本对象分配）
      */
     private static final class LatencyWindow {
+        private final long loginTime;
+
+        LatencyWindow(long loginTime) {
+            this.loginTime = loginTime;
+        }
         private final long[] buffer = new long[LATENCY_HISTORY_SIZE];
         private int head;
         private int count;

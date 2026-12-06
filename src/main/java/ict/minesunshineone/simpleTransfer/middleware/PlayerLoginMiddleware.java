@@ -106,7 +106,11 @@ public final class PlayerLoginMiddleware {
             if (!rules.isEmpty()) {
                 TransferRule.PlayerContext context = connections.createPlayerContext(player);
                 for (TransferRule rule : rules) {
-                    if (!rule.matches(context)) {
+                    TransferRule.Match match = rule.evaluate(context);
+                    if (match == TransferRule.Match.GEO_UNAVAILABLE) {
+                        return new LoginResult(LoginState.REJECTED, "地区路由数据尚不可用，请稍后重试");
+                    }
+                    if (match == TransferRule.Match.NO) {
                         continue;
                     }
                     String action = rule.executeAction();

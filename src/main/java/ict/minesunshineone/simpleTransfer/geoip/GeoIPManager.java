@@ -176,15 +176,16 @@ public final class GeoIPManager {
         }
     }
 
+    public static boolean supportsLookup(InetAddress address) {
+        return address instanceof Inet4Address && !isNonPublicIpv4(address.getAddress());
+    }
+
     public Location lookup(InetAddress address) {
         Searcher active = this.searcher;
-        if (active == null || !(address instanceof Inet4Address)) {
+        if (active == null || !supportsLookup(address)) {
             return null;
         }
         byte[] bytes = address.getAddress();
-        if (isNonPublicIpv4(bytes)) {
-            return null;
-        }
         int ipInt = ((bytes[0] & 0xFF) << 24)
                 | ((bytes[1] & 0xFF) << 16)
                 | ((bytes[2] & 0xFF) << 8)

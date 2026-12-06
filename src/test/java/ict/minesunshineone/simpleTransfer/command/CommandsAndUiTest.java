@@ -289,9 +289,14 @@ class CommandsAndUiTest {
         when(player.hasPermission("simpletransfer.group.vip")).thenReturn(false);
         when(connections.getCurrentRoute(id)).thenReturn("dx");
 
+        when(server.getAllPlayers()).thenReturn(List.of(player));
+        when(connections.findConnectedRoute(player)).thenReturn("dx");
         // /st list preserves LinkedHashMap order (dx before bgp), hides vip, and offers click-to-switch /st switch bgp
         mainCommand.execute(invocation(player, "list"));
+        verify(server, times(1)).getAllPlayers();
+        verify(connections, times(1)).findConnectedRoute(player);
         List<Component> listMsgs = captureMessages(player);
+        assertTrue(flattenText(listMsgs).contains("1人"));
         String listOut = flattenText(listMsgs);
         assertTrue(listOut.indexOf("/dx") >= 0 && listOut.indexOf("/bgp") > listOut.indexOf("/dx"));
         assertFalse(listOut.contains("/vip"));

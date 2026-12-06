@@ -123,6 +123,11 @@ public final class PlayerConnectionManager {
     public TransferRule.PlayerContext createPlayerContext(Player player) {
         UUID uuid = player.getUniqueId();
         PlayerIPDetector.IPInfo info = ipDetector.getIPInfo(uuid);
+        if (info == null) {
+            // The bounded display cache may evict an active player. Use the fresh lookup
+            // directly so rule evaluation does not depend on a successful cache insertion.
+            info = ipDetector.detectIPInfo(player);
+        }
         InetSocketAddress virtualHost = player.getVirtualHost().orElse(null);
         String host = virtualHost == null ? "" : Objects.requireNonNullElse(virtualHost.getHostString(), "");
         int port = virtualHost == null ? 25565 : virtualHost.getPort();
@@ -133,7 +138,8 @@ public final class PlayerConnectionManager {
                 routes.hasHistoryRoute(uuid),
                 uuid,
                 host,
-                port);
+                port,
+                info != null && info.geoUnavailable);
     }
 
     public TransferService.Result inspectTransfer(Player player, String route, boolean automatic) {
