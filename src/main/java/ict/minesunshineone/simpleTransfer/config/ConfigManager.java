@@ -15,7 +15,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 
 public class ConfigManager {
@@ -25,8 +24,7 @@ public class ConfigManager {
     private final Logger logger;
     private final Path dataDirectory;
     private final Path configPath;
-    private final AtomicLong reloadCount = new AtomicLong();
-    private volatile ConfigSnapshot snapshot;
+    private volatile Snapshot snapshot;
 
     public ConfigManager(Logger logger, Path dataDirectory) {
         this.logger = logger;
@@ -68,20 +66,13 @@ public class ConfigManager {
             if (protectionEnabled && (fallback == null || !servers.containsKey(fallback))) {
                 throw new IOException("备用线路不存在: " + fallback);
             }
-            int pingThreshold = positive(settings.node("ping_threshold").get(Integer.class, 100), "ping_threshold");
-            int checkInterval = positive(settings.node("check_interval").get(Integer.class, 30), "check_interval");
-            int timeout = positive(protection.node("timeout").get(Integer.class, 4000), "timeout");
-            int memoryDuration = positive(protection.node("failure_memory_duration").get(Integer.class, 300),
-                    "failure_memory_duration");
-            List<TransferRule> enabledRules = filterEnabled(rules);
-            ConfigSnapshot loaded = new ConfigSnapshot(
+            Snapshot loaded = new Snapshot(
                     servers,
                     indexServers(servers),
                     rules,
-                    enabledRules,
                     rulesFile,
-                    pingThreshold,
-                    checkInterval,
+                    positive(settings.node("ping_threshold").get(Integer.class, 100), "ping_threshold"),
+                    positive(settings.node("check_interval").get(Integer.class, 30), "check_interval"),
                     settings.node("ping_monitor_enabled").getBoolean(true),
                     settings.node("warning_message").getString("您的延迟较高 ({ping}ms)"),
                     debugMode,
@@ -91,13 +82,11 @@ public class ConfigManager {
                     Math.max(766, settings.node("min_protocol_version").get(Integer.class, 766)),
                     protectionEnabled,
                     fallback,
-                    timeout,
-                    memoryDuration,
-                    System.currentTimeMillis());
+                    positive(protection.node("timeout").get(Integer.class, 4000), "timeout"),
+                    positive(protection.node("failure_memory_duration").get(Integer.class, 300), "failure_memory_duration"));
             validateRules(loaded);
             snapshot = loaded;
-            reloadCount.incrementAndGet();
-            logger.info("配置已加载 | 线路: {} | 规则: {} ({} 已启用)", servers.size(), rules.size(), enabledRules.size());
+            logger.info("配置已加载 | 线路: {} | 规则: {}", servers.size(), rules.size());
             return true;
         } catch (Exception exception) {
             logger.error("配置加载失败，保留上一次有效配置", exception);
@@ -106,37 +95,13 @@ public class ConfigManager {
     }
 
     public synchronized boolean reloadRules() {
-        ConfigSnapshot current = snapshot;
-        if (current == null) {
-            return false;
-        }
+        Snapshot current = snapshot;
         try {
             List<TransferRule> rules = RulesLoader.load(dataDirectory, current.rulesFile(), logger, current.debugMode());
-            List<TransferRule> enabledRules = filterEnabled(rules);
-            ConfigSnapshot loaded = new ConfigSnapshot(
-                    current.servers(),
-                    current.endpoints(),
-                    rules,
-                    enabledRules,
-                    current.rulesFile(),
-                    current.pingThreshold(),
-                    current.checkInterval(),
-                    current.pingMonitorEnabled(),
-                    current.warningMessage(),
-                    current.debugMode(),
-                    current.rulesEnabled(),
-                    current.welcomeMessageEnabled(),
-                    current.startupBannerEnabled(),
-                    current.minProtocolVersion(),
-                    current.protectionEnabled(),
-                    current.fallbackServer(),
-                    current.timeout(),
-                    current.memoryDuration(),
-                    System.currentTimeMillis());
+            Snapshot loaded = current.withRules(rules);
             validateRules(loaded);
             snapshot = loaded;
-            reloadCount.incrementAndGet();
-            logger.info("规则已重载 | 规则: {} ({} 已启用)", rules.size(), enabledRules.size());
+            logger.info("规则已重载 | 规则: {}", rules.size());
             return true;
         } catch (Exception exception) {
             logger.error("规则加载失败，保留上一次有效规则", exception);
@@ -155,7 +120,7 @@ public class ConfigManager {
                 int port = server.node("port").get(Integer.class, 25565);
                 if (name.length() > 50 || !ROUTE_NAME_PATTERN.matcher(name).matches()
                         || RESERVED_ROUTE_NAMES.contains(name)
-                        || host.isBlank() || hasWhitespace(host)
+                        || host.isBlank() || host.chars().anyMatch(Character::isWhitespace)
                         || port < 1 || port > 65535 || servers.containsKey(name)) {
                     throw new IOException("线路名称、地址或端口无效，或线路重复: " + name);
                 }
@@ -166,17 +131,8 @@ public class ConfigManager {
         if (servers.isEmpty()) {
             throw new IOException("至少需要配置一条线路");
         }
-        // 使用 unmodifiableMap(LinkedHashMap) 既保留配置顺序，也兼容 null key 查询而不抛 NPE
+        // 使用 unmodifiableMap(LinkedHashMap) 保留配置顺序，同时允许 null key 查询不抛 NPE
         return Collections.unmodifiableMap(servers);
-    }
-
-    private static boolean hasWhitespace(String value) {
-        for (int i = 0; i < value.length(); i++) {
-            if (Character.isWhitespace(value.charAt(i))) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static Map<Endpoint, String> indexServers(Map<String, ServerInfo> servers) {
@@ -186,13 +142,9 @@ public class ConfigManager {
         return Map.copyOf(endpoints);
     }
 
-    private static List<TransferRule> filterEnabled(List<TransferRule> rules) {
-        return rules.stream().filter(TransferRule::isEnabled).toList();
-    }
-
-    private static void validateRules(ConfigSnapshot loaded) throws IOException {
-        for (TransferRule rule : loaded.enabledRules()) {
-            if (rule.getAction().containsKey("transfer")) {
+    private static void validateRules(Snapshot loaded) throws IOException {
+        for (TransferRule rule : loaded.rules()) {
+            if (rule.isEnabled() && rule.getAction().containsKey("transfer")) {
                 String target = rule.executeAction();
                 if (target == null || !loaded.servers().containsKey(target)) {
                     throw new IOException("规则指向不存在的线路: " + rule.getName());
@@ -217,37 +169,20 @@ public class ConfigManager {
         return dot >= 0 ? trimmed.substring(dot + 1) : trimmed;
     }
 
-    /**
-     * 获取当前不可变配置快照（用于单次业务流程原子读取多个配置项，避免并发重载导致的撕裂状态）
-     */
-    public ConfigSnapshot getSnapshot() {
-        return snapshot;
-    }
-
-    public Map<String, ServerInfo> getTransferServers() {
-        return snapshot.servers();
-    }
+    public Map<String, ServerInfo> getTransferServers() { return snapshot.servers(); }
 
     public String findConnectedRoute(InetSocketAddress address) {
         if (address == null) {
             return null;
         }
-        String host = address.getHostString();
-        if (host == null || host.isBlank()) {
+        String host = ServerInfo.normalizeHost(address.getHostString());
+        if (host == null || host.isEmpty()) {
             return null;
         }
-        String normalized = ServerInfo.normalizeHost(host);
-        return snapshot.endpoints().get(new Endpoint(normalized, address.getPort()));
+        return snapshot.endpoints().get(new Endpoint(host, address.getPort()));
     }
 
-    public List<TransferRule> getTransferRules() {
-        return snapshot.rules();
-    }
-
-    public List<TransferRule> getEnabledTransferRules() {
-        return snapshot.enabledRules();
-    }
-
+    public List<TransferRule> getTransferRules() { return snapshot.rules(); }
     public int getPingThreshold() { return snapshot.pingThreshold(); }
     public int getCheckInterval() { return snapshot.checkInterval(); }
     public boolean isPingMonitorEnabled() { return snapshot.pingMonitorEnabled(); }
@@ -261,17 +196,14 @@ public class ConfigManager {
     public String getFallbackServer() { return snapshot.fallbackServer(); }
     public int getTransferTimeout() { return snapshot.timeout(); }
     public int getFailureMemoryDuration() { return snapshot.memoryDuration(); }
-    public long getLastReloadTimestamp() { return snapshot.loadedAtMillis(); }
-    public long getReloadCount() { return reloadCount.get(); }
 
-    public record Endpoint(String host, int port) {
+    private record Endpoint(String host, int port) {
     }
 
-    public record ConfigSnapshot(
+    private record Snapshot(
             Map<String, ServerInfo> servers,
             Map<Endpoint, String> endpoints,
             List<TransferRule> rules,
-            List<TransferRule> enabledRules,
             String rulesFile,
             int pingThreshold,
             int checkInterval,
@@ -285,7 +217,12 @@ public class ConfigManager {
             boolean protectionEnabled,
             String fallbackServer,
             int timeout,
-            int memoryDuration,
-            long loadedAtMillis) {
+            int memoryDuration) {
+        Snapshot withRules(List<TransferRule> newRules) {
+            return new Snapshot(servers, endpoints, newRules, rulesFile, pingThreshold, checkInterval,
+                    pingMonitorEnabled, warningMessage, debugMode, rulesEnabled, welcomeMessageEnabled,
+                    startupBannerEnabled, minProtocolVersion, protectionEnabled, fallbackServer,
+                    timeout, memoryDuration);
+        }
     }
 }

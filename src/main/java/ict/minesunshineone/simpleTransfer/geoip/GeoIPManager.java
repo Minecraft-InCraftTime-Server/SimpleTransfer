@@ -22,9 +22,7 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * IPv4 GeoIP 管理器
- * 基于 ip2region v2.7.0 全内存内容缓存（并发无锁读取）+ 有界 Caffeine LRU/TTL 热 IP 缓存；
- * 首次缺失数据库文件时异步下载，不阻塞 Velocity 启动线程。
+ * IPv4 GeoIP 管理器（ip2region v2.7.0 全内存无锁查询 + Caffeine LRU/TTL 缓存 + 缺失时异步下载）
  */
 public final class GeoIPManager {
     public record Location(String country, String province, String city, String isp) {
@@ -34,18 +32,15 @@ public final class GeoIPManager {
             "https://raw.githubusercontent.com/lionsoul2014/ip2region/v2.7.0/data/ip2region.xdb";
     private static final long MAX_DATABASE_BYTES = 64L * 1024 * 1024;
     private static final long TEST_IPV4 = (8L << 24) | (8L << 16) | (8L << 8) | 8L; // 8.8.8.8
-    private static final int CACHE_MAX_SIZE = 10_000;
-    private static final Duration CACHE_TTL = Duration.ofMinutes(30);
 
     private final Logger logger;
     private final ConfigManager config;
     private final Path databaseFile;
     private final Object lifecycleLock = new Object();
     private final AtomicBoolean closed = new AtomicBoolean(false);
-    private final AtomicBoolean downloading = new AtomicBoolean(false);
     private final Cache<Integer, Optional<Location>> lookupCache = Caffeine.newBuilder()
-            .maximumSize(CACHE_MAX_SIZE)
-            .expireAfterWrite(CACHE_TTL)
+            .maximumSize(10_000)
+            .expireAfterWrite(Duration.ofMinutes(30))
             .build();
 
     private volatile Searcher searcher;
@@ -77,24 +72,18 @@ public final class GeoIPManager {
                 }
                 this.searcher = candidate;
             }
-            logger.info("IPv4 GeoIP 数据库已加载 (内存缓存 {} KB): {}",
-                    content.length / 1024, databaseFile);
+            logger.info("IPv4 GeoIP 数据库已加载 ({} KB): {}", content.length / 1024, databaseFile);
         } catch (Exception exception) {
             closeQuietly(candidate);
-            this.searcher = null;
             logger.warn("GeoIP 不可用，域名、UUID 和历史路由仍可使用: {}", exception.getMessage());
         }
     }
 
     private void startAsyncDownload() {
-        if (!downloading.compareAndSet(false, true)) {
-            return;
-        }
         Thread thread = new Thread(this::downloadAndLoad, "SimpleTransfer-GeoIP-Download");
         thread.setDaemon(true);
         synchronized (lifecycleLock) {
             if (closed.get()) {
-                downloading.set(false);
                 return;
             }
             this.downloadThread = thread;
@@ -108,13 +97,10 @@ public final class GeoIPManager {
         Searcher candidate = null;
         URLConnection rawConnection = null;
         try {
-            if (closed.get() || Thread.currentThread().isInterrupted()) {
+            if (closed.get()) {
                 return;
             }
-            Path parent = databaseFile.getParent();
-            if (parent != null) {
-                Files.createDirectories(parent);
-            }
+            Files.createDirectories(databaseFile.getParent());
 
             rawConnection = URI.create(DATABASE_URL).toURL().openConnection();
             rawConnection.setConnectTimeout(5000);
@@ -149,17 +135,14 @@ public final class GeoIPManager {
                 return;
             }
 
-            // 单次加载到内存缓冲区，校验通过后直接复用该 Searcher 实例，避免重复磁盘读取
             byte[] content = Searcher.loadContentFromFile(temporary.toString());
             candidate = Searcher.newWithBuffer(content);
             candidate.search(TEST_IPV4);
-
             Files.move(temporary, databaseFile, StandardCopyOption.REPLACE_EXISTING);
 
             synchronized (lifecycleLock) {
                 if (closed.get()) {
                     closeQuietly(candidate);
-                    candidate = null;
                     return;
                 }
                 Searcher previous = this.searcher;
@@ -168,8 +151,7 @@ public final class GeoIPManager {
                 lookupCache.invalidateAll();
                 closeQuietly(previous);
             }
-            logger.info("IPv4 GeoIP 数据库下载并加载完成 (内存缓存 {} KB): {}",
-                    content.length / 1024, databaseFile);
+            logger.info("IPv4 GeoIP 数据库下载并加载完成 ({} KB): {}", content.length / 1024, databaseFile);
         } catch (Exception exception) {
             closeQuietly(candidate);
             if (!closed.get()) {
@@ -186,7 +168,6 @@ public final class GeoIPManager {
                 Files.deleteIfExists(temporary);
             } catch (IOException ignored) {
             }
-            downloading.set(false);
             synchronized (lifecycleLock) {
                 if (downloadThread == Thread.currentThread()) {
                     downloadThread = null;
@@ -195,28 +176,27 @@ public final class GeoIPManager {
         }
     }
 
-    /**
-     * 查询 IPv4 地址的地理位置（全内存并发无锁 + 私有地址快速短路 + LRU/TTL 热 IP 缓存）
-     */
     public Location lookup(InetAddress address) {
         Searcher active = this.searcher;
         if (active == null || !(address instanceof Inet4Address)) {
             return null;
         }
         byte[] bytes = address.getAddress();
-        if (bytes.length != 4 || isNonPublicIpv4(bytes)) {
+        if (isNonPublicIpv4(bytes)) {
             return null;
         }
-        int ipInt = packIpv4(bytes);
+        int ipInt = ((bytes[0] & 0xFF) << 24)
+                | ((bytes[1] & 0xFF) << 16)
+                | ((bytes[2] & 0xFF) << 8)
+                | (bytes[3] & 0xFF);
         Optional<Location> cached = lookupCache.getIfPresent(ipInt);
         if (cached != null) {
             return cached.orElse(null);
         }
 
         try {
-            String region = active.search(Integer.toUnsignedLong(ipInt));
-            Location parsed = parseRegion(region);
-            if (!closed.get() && this.searcher == active) {
+            Location parsed = parseRegion(active.search(Integer.toUnsignedLong(ipInt)));
+            if (!closed.get()) {
                 lookupCache.put(ipInt, Optional.ofNullable(parsed));
             }
             return parsed;
@@ -232,30 +212,10 @@ public final class GeoIPManager {
         return !closed.get() && searcher != null;
     }
 
-    public boolean isDownloading() {
-        return downloading.get();
-    }
-
-    public long getCacheSize() {
-        return lookupCache.estimatedSize();
-    }
-
-    private static int packIpv4(byte[] bytes) {
-        return ((bytes[0] & 0xFF) << 24)
-                | ((bytes[1] & 0xFF) << 16)
-                | ((bytes[2] & 0xFF) << 8)
-                | (bytes[3] & 0xFF);
-    }
-
-    /**
-     * 快速过滤非公网 IPv4 地址（0.0.0.0/8, 10/8, 100.64/10, 127/8, 169.254/16, 172.16/12, 192.168/16, >=224/4）
-     */
     private static boolean isNonPublicIpv4(byte[] bytes) {
         int b0 = bytes[0] & 0xFF;
         int b1 = bytes[1] & 0xFF;
-        return b0 == 0
-                || b0 == 10
-                || b0 == 127
+        return b0 == 0 || b0 == 10 || b0 == 127
                 || (b0 == 100 && (b1 & 0xC0) == 64)
                 || (b0 == 169 && b1 == 254)
                 || (b0 == 172 && (b1 & 0xF0) == 16)
@@ -263,41 +223,29 @@ public final class GeoIPManager {
                 || b0 >= 224;
     }
 
-    /**
-     * 无正则解析 ip2region 返回的 "|" 分隔字段（支持 4 段或 5 段格式）
-     */
     private static Location parseRegion(String region) {
         if (region == null || region.isEmpty()) {
             return null;
         }
         int p1 = region.indexOf('|');
-        if (p1 < 0) {
-            return null;
-        }
-        int p2 = region.indexOf('|', p1 + 1);
-        if (p2 < 0) {
-            return null;
-        }
-        int p3 = region.indexOf('|', p2 + 1);
+        int p2 = p1 < 0 ? -1 : region.indexOf('|', p1 + 1);
+        int p3 = p2 < 0 ? -1 : region.indexOf('|', p2 + 1);
         if (p3 < 0) {
             return null;
         }
         int p4 = region.indexOf('|', p3 + 1);
-
         String country = clean(region.substring(0, p1));
         if (p4 >= 0) {
-            // 5 段格式：国家|区域|省份|城市|ISP
             int p5 = region.indexOf('|', p4 + 1);
-            String province = clean(region.substring(p2 + 1, p3));
-            String city = clean(region.substring(p3 + 1, p4));
-            String isp = clean(p5 >= 0 ? region.substring(p4 + 1, p5) : region.substring(p4 + 1));
-            return new Location(country, province, city, isp);
+            return new Location(country,
+                    clean(region.substring(p2 + 1, p3)),
+                    clean(region.substring(p3 + 1, p4)),
+                    clean(p5 >= 0 ? region.substring(p4 + 1, p5) : region.substring(p4 + 1)));
         }
-        // 4 段格式：国家|省份|城市|ISP
-        String province = clean(region.substring(p1 + 1, p2));
-        String city = clean(region.substring(p2 + 1, p3));
-        String isp = clean(region.substring(p3 + 1));
-        return new Location(country, province, city, isp);
+        return new Location(country,
+                clean(region.substring(p1 + 1, p2)),
+                clean(region.substring(p2 + 1, p3)),
+                clean(region.substring(p3 + 1)));
     }
 
     private static String clean(String value) {
@@ -330,10 +278,7 @@ public final class GeoIPManager {
             this.searcher = null;
         }
         if (activeHttp != null) {
-            try {
-                activeHttp.disconnect();
-            } catch (Exception ignored) {
-            }
+            activeHttp.disconnect();
         }
         if (activeDownload != null) {
             activeDownload.interrupt();

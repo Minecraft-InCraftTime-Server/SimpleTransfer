@@ -11,12 +11,8 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 public final class PingMonitor {
@@ -27,11 +23,6 @@ public final class PingMonitor {
     private ScheduledTask monitorTask;
     private final Set<ScheduledTask> batches = new HashSet<>();
     private volatile long generation;
-
-    private final AtomicBoolean running = new AtomicBoolean(false);
-    private final AtomicLong lastCheckTimestamp = new AtomicLong(0L);
-    private final AtomicInteger lastCheckedPlayerCount = new AtomicInteger(0);
-    private final AtomicLong totalChecksCompleted = new AtomicLong(0L);
 
     public PingMonitor(ProxyServer server, ConfigManager config, Logger logger) {
         this.server = server;
@@ -44,13 +35,11 @@ public final class PingMonitor {
     }
 
     public void start(Object plugin) {
-        Objects.requireNonNull(plugin, "plugin");
         long currentGeneration;
         List<ScheduledTask> previous;
         synchronized (this) {
             currentGeneration = ++generation;
             previous = detachTasks();
-            running.set(false);
         }
         previous.forEach(ScheduledTask::cancel);
 
@@ -58,7 +47,7 @@ public final class PingMonitor {
             return;
         }
 
-        int interval = Math.max(1, config.getCheckInterval());
+        int interval = config.getCheckInterval();
         ScheduledTask task = server.getScheduler().buildTask(plugin,
                 () -> collectBatches(plugin, currentGeneration, interval))
                 .repeat(interval, TimeUnit.SECONDS)
@@ -69,7 +58,6 @@ public final class PingMonitor {
             stale = generation != currentGeneration;
             if (!stale) {
                 monitorTask = task;
-                running.set(true);
             }
         }
         if (stale) {
@@ -82,25 +70,8 @@ public final class PingMonitor {
         synchronized (this) {
             generation++;
             previous = detachTasks();
-            running.set(false);
         }
         previous.forEach(ScheduledTask::cancel);
-    }
-
-    public boolean isRunning() {
-        return running.get();
-    }
-
-    public long getLastCheckTimestamp() {
-        return lastCheckTimestamp.get();
-    }
-
-    public int getLastCheckedPlayerCount() {
-        return lastCheckedPlayerCount.get();
-    }
-
-    public long getTotalChecksCompleted() {
-        return totalChecksCompleted.get();
     }
 
     private List<ScheduledTask> detachTasks() {
@@ -130,21 +101,15 @@ public final class PingMonitor {
         }
 
         Collection<Player> allPlayers = server.getAllPlayers();
-        if (allPlayers == null || allPlayers.isEmpty()) {
-            lastCheckTimestamp.set(System.currentTimeMillis());
-            lastCheckedPlayerCount.set(0);
+        if (allPlayers.isEmpty()) {
             return;
         }
 
         List<Player> players = List.copyOf(allPlayers);
         int playerCount = players.size();
-        lastCheckTimestamp.set(System.currentTimeMillis());
-        lastCheckedPlayerCount.set(playerCount);
-
         int batchSize = playerCount <= 100 ? 50 : playerCount <= 500 ? 100 : 200;
         int batchCount = (playerCount + batchSize - 1) / batchSize;
 
-        // 优先调度后续错峰批次（delay > 0），批次完成后自动移出集合避免引用滞留
         for (int batchIndex = 1; batchIndex < batchCount; batchIndex++) {
             if (generation != currentGeneration) {
                 return;
@@ -179,29 +144,23 @@ public final class PingMonitor {
             }
         }
 
-        // 首批（delay == 0）直接在当前异步调度线程执行，<=50 人在线时零额外任务调度开销
         checkBatch(players, 0, Math.min(batchSize, playerCount), currentGeneration);
     }
 
     private void checkBatch(List<Player> players, int start, int end, long currentGeneration) {
-        int checked = 0;
         for (int playerIndex = start; playerIndex < end; playerIndex++) {
             if (generation != currentGeneration || !config.isPingMonitorEnabled()) {
-                break;
+                return;
             }
             Player player = players.get(playerIndex);
-            if (player == null || !player.isActive()) {
+            if (!player.isActive()) {
                 continue;
             }
             try {
                 checkPlayerPing(player);
-                checked++;
             } catch (Exception exception) {
                 logger.error("检查玩家 {} 延迟失败", player.getUsername(), exception);
             }
-        }
-        if (checked > 0) {
-            totalChecksCompleted.addAndGet(checked);
         }
     }
 

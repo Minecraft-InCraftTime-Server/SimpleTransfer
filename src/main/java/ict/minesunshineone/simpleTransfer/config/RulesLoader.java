@@ -15,8 +15,6 @@ import java.util.Map;
 import java.util.Set;
 
 final class RulesLoader {
-    private static final Set<String> VALID_CONDITIONS = Set.of(
-            "country", "province", "isp", "hostname", "uuid", "has_history");
     private static final Set<String> VALID_ACTIONS = Set.of("transfer", "reject", "skip");
 
     private RulesLoader() {
@@ -32,10 +30,7 @@ final class RulesLoader {
             throw new IOException("规则文件必须位于插件数据目录内");
         }
         if (!Files.exists(path)) {
-            Path parent = path.getParent();
-            if (parent != null) {
-                Files.createDirectories(parent);
-            }
+            Files.createDirectories(path.getParent());
             try (InputStream resource = RulesLoader.class.getResourceAsStream("/config/rules.conf")) {
                 if (resource == null) {
                     throw new IOException("缺少默认规则资源");
@@ -61,7 +56,9 @@ final class RulesLoader {
                 throw new IOException("规则必须包含条件和唯一的 transfer、reject 或 skip 动作");
             }
             for (Map.Entry<String, Object> condition : conditions.entrySet()) {
-                validateCondition(condition.getKey(), condition.getValue());
+                if (!isValidCondition(condition.getKey(), condition.getValue())) {
+                    throw new IOException("规则条件名称或类型无效: " + condition.getKey());
+                }
             }
             validateAction(actionKey, actions.get(actionKey));
             result.add(new TransferRule(rule.node("enabled").getBoolean(true),
@@ -70,30 +67,14 @@ final class RulesLoader {
         return List.copyOf(result);
     }
 
-    private static void validateCondition(String key, Object value) throws IOException {
-        if (!VALID_CONDITIONS.contains(key)) {
-            throw new IOException("规则条件名称或类型无效: " + key);
-        }
-        if ("has_history".equals(key)) {
-            if (!(value instanceof Boolean)) {
-                throw new IOException("规则条件名称或类型无效: " + key);
-            }
-        } else if ("uuid".equals(key)) {
-            if (value instanceof String) {
-                return;
-            }
-            if (value instanceof List<?> list) {
-                for (Object item : list) {
-                    if (!(item instanceof String)) {
-                        throw new IOException("规则条件名称或类型无效: " + key);
-                    }
-                }
-                return;
-            }
-            throw new IOException("规则条件名称或类型无效: " + key);
-        } else if (!(value instanceof String)) {
-            throw new IOException("规则条件名称或类型无效: " + key);
-        }
+    private static boolean isValidCondition(String key, Object value) {
+        return switch (key) {
+            case "has_history" -> value instanceof Boolean;
+            case "uuid" -> value instanceof String
+                    || (value instanceof List<?> list && list.stream().allMatch(String.class::isInstance));
+            case "country", "province", "isp", "hostname" -> value instanceof String;
+            default -> false;
+        };
     }
 
     private static void validateAction(String actionKey, Object actionValue) throws IOException {
@@ -103,11 +84,8 @@ final class RulesLoader {
             }
             return;
         }
-        if (!(actionValue instanceof String strValue)) {
+        if (!(actionValue instanceof String strValue) || ("transfer".equals(actionKey) && strValue.isBlank())) {
             throw new IOException("规则动作类型无效");
-        }
-        if ("transfer".equals(actionKey) && strValue.isBlank()) {
-            throw new IOException("transfer 规则动作目标线路不能为空");
         }
     }
 

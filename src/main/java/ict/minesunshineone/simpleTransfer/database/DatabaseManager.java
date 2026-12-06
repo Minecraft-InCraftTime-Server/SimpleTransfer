@@ -21,8 +21,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
- * 数据库管理器
- * 使用 H2 嵌入式数据库与连接池存储玩家路由记录，支持并发读写与安全关闭
+ * H2 嵌入式数据库管理器（连接池并发读写 + 大小写不敏感用户名索引 + 排空式安全关闭）
  */
 public class DatabaseManager {
     private static final int MAX_CONNECTIONS = 8;
@@ -51,8 +50,6 @@ public class DatabaseManager {
             "DELETE FROM player_routes WHERE uuid = ?";
     private static final String SQL_ROUTE_STATISTICS =
             "SELECT route_name, COUNT(*) AS count FROM player_routes GROUP BY route_name";
-    private static final String SQL_ROUTE_COUNT =
-            "SELECT COUNT(*) FROM player_routes";
 
     private final Logger logger;
     private final Path dataDirectory;
@@ -65,87 +62,57 @@ public class DatabaseManager {
         this.logger = logger;
         this.dataDirectory = dataDirectory;
         this.configManager = configManager;
-
         initialize();
     }
 
-    /**
-     * 输出 DEBUG 级别日志（受配置文件控制）
-     */
     private void logDebug(String format, Object... args) {
         if (configManager != null && configManager.isDebugMode()) {
             logger.debug(format, args);
         }
     }
 
-    /**
-     * 初始化数据库与连接池
-     */
     private void initialize() {
         JdbcConnectionPool pool = null;
         try {
             Files.createDirectories(dataDirectory);
-            // 使用绝对路径，避免 H2 2.x 的相对路径限制
-            Path dbFilePath = dataDirectory.resolve("playerdata");
-            String dbPath = dbFilePath.toAbsolutePath().normalize().toString();
+            String dbPath = dataDirectory.resolve("playerdata").toAbsolutePath().normalize().toString();
             String jdbcUrl = "jdbc:h2:" + dbPath + ";AUTO_SERVER=TRUE;MODE=MySQL;CACHE_SIZE=16384";
 
-            // 加载 H2 驱动（重定位后的包名）
             org.h2.Driver.load();
-
             pool = JdbcConnectionPool.create(jdbcUrl, "sa", "");
             pool.setMaxConnections(MAX_CONNECTIONS);
             pool.setLoginTimeout(LOGIN_TIMEOUT_SECONDS);
 
             try (Connection conn = pool.getConnection()) {
-                createTables(conn);
-                upgradeSchema(conn);
+                initSchema(conn);
             }
-
             this.connectionPool = pool;
             logger.info("H2 数据库已连接: {}", dbPath);
         } catch (Exception e) {
             if (pool != null) {
-                try {
-                    pool.dispose();
-                } catch (Exception ignored) {
-                }
+                pool.dispose();
             }
             throw new IllegalStateException("初始化 H2 数据库失败", e);
         }
     }
 
-    /**
-     * 创建数据库表
-     */
-    private void createTables(Connection conn) throws SQLException {
-        String createTableSQL = """
-            CREATE TABLE IF NOT EXISTS player_routes (
-                uuid VARCHAR(36) PRIMARY KEY,
-                route_name VARCHAR(50) NOT NULL,
-                last_username VARCHAR(16),
-                last_updated TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-            """;
-
+    private void initSchema(Connection conn) throws SQLException {
         try (Statement stmt = conn.createStatement()) {
-            stmt.execute(createTableSQL);
-            logDebug("数据库表已创建或已存在");
-        }
-    }
-
-    /**
-     * 升级数据库表结构（为旧版本添加缺失列及大小写不敏感索引）
-     */
-    private void upgradeSchema(Connection conn) throws SQLException {
-        try (Statement stmt = conn.createStatement()) {
+            stmt.execute("""
+                    CREATE TABLE IF NOT EXISTS player_routes (
+                        uuid VARCHAR(36) PRIMARY KEY,
+                        route_name VARCHAR(50) NOT NULL,
+                        last_username VARCHAR(16),
+                        last_updated TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """);
             stmt.execute("ALTER TABLE player_routes ADD COLUMN IF NOT EXISTS last_username VARCHAR(16)");
             stmt.execute("ALTER TABLE player_routes ADD COLUMN IF NOT EXISTS last_username_lower VARCHAR(16) "
                     + "GENERATED ALWAYS AS (LOWER(last_username))");
             stmt.execute("CREATE INDEX IF NOT EXISTS idx_route ON player_routes(route_name)");
             stmt.execute("CREATE INDEX IF NOT EXISTS idx_username ON player_routes(last_username)");
             stmt.execute("CREATE INDEX IF NOT EXISTS idx_username_lower ON player_routes(last_username_lower)");
-            logDebug("数据库结构已升级，确保 last_username 字段和索引存在");
+            logDebug("数据库表与索引已就绪");
         }
     }
 
@@ -160,28 +127,36 @@ public class DatabaseManager {
         return trimmed.length() > MAX_USERNAME_LENGTH ? trimmed.substring(0, MAX_USERNAME_LENGTH) : trimmed;
     }
 
-    public boolean isOpen() {
-        return !closed.get() && connectionPool != null;
+    @FunctionalInterface
+    private interface SqlWork<T> {
+        T apply(Connection conn) throws SQLException;
     }
 
-    /**
-     * 保存玩家路由
-     */
-    public boolean saveRoute(UUID uuid, String routeName, String lastUsername) {
-        if (uuid == null || routeName == null || routeName.isBlank() || routeName.length() > MAX_ROUTE_LENGTH) {
-            return false;
-        }
-
-        String usernameValue = normalizeUsername(lastUsername);
-
+    private <T> T execute(T fallback, String errorMessage, SqlWork<T> work) {
         lifecycleLock.readLock().lock();
         try {
             JdbcConnectionPool pool = connectionPool;
             if (closed.get() || pool == null) {
-                return false;
+                return fallback;
             }
-            try (Connection conn = pool.getConnection();
-                 PreparedStatement pstmt = conn.prepareStatement(SQL_MERGE_ROUTE)) {
+            try (Connection conn = pool.getConnection()) {
+                return work.apply(conn);
+            } catch (SQLException e) {
+                logger.error(errorMessage, e);
+                return fallback;
+            }
+        } finally {
+            lifecycleLock.readLock().unlock();
+        }
+    }
+
+    public boolean saveRoute(UUID uuid, String routeName, String lastUsername) {
+        if (uuid == null || routeName == null || routeName.isBlank() || routeName.length() > MAX_ROUTE_LENGTH) {
+            return false;
+        }
+        String usernameValue = normalizeUsername(lastUsername);
+        return execute(false, "保存路由失败", conn -> {
+            try (PreparedStatement pstmt = conn.prepareStatement(SQL_MERGE_ROUTE)) {
                 pstmt.setString(1, uuid.toString());
                 pstmt.setString(2, routeName);
                 if (usernameValue != null) {
@@ -192,142 +167,75 @@ public class DatabaseManager {
                 pstmt.executeUpdate();
                 logDebug("已保存玩家 {} ({}) 的路由: {}", uuid, usernameValue, routeName);
                 return true;
-            } catch (SQLException e) {
-                logger.error("保存路由失败", e);
-                return false;
             }
-        } finally {
-            lifecycleLock.readLock().unlock();
-        }
+        });
     }
 
-    /**
-     * 更新玩家最近已知用户名（仅在值发生变化时写入，减少磁盘写放大）
-     */
     public boolean updateUsername(UUID uuid, String username) {
         if (uuid == null) {
             return false;
         }
-
         String usernameValue = normalizeUsername(username);
-
-        lifecycleLock.readLock().lock();
-        try {
-            JdbcConnectionPool pool = connectionPool;
-            if (closed.get() || pool == null) {
-                return false;
-            }
+        return execute(false, "更新玩家用户名失败", conn -> {
             if (usernameValue == null) {
-                try (Connection conn = pool.getConnection();
-                     PreparedStatement statement = conn.prepareStatement(SQL_CLEAR_USERNAME)) {
-                    statement.setString(1, uuid.toString());
-                    statement.executeUpdate();
+                try (PreparedStatement stmt = conn.prepareStatement(SQL_CLEAR_USERNAME)) {
+                    stmt.setString(1, uuid.toString());
+                    stmt.executeUpdate();
                     return true;
-                } catch (SQLException exception) {
-                    logger.error("更新玩家用户名失败", exception);
-                    return false;
                 }
             }
-            try (Connection conn = pool.getConnection();
-                 PreparedStatement statement = conn.prepareStatement(SQL_UPDATE_USERNAME)) {
-                statement.setString(1, usernameValue);
-                statement.setString(2, uuid.toString());
-                statement.setString(3, usernameValue);
-                statement.executeUpdate();
+            try (PreparedStatement stmt = conn.prepareStatement(SQL_UPDATE_USERNAME)) {
+                stmt.setString(1, usernameValue);
+                stmt.setString(2, uuid.toString());
+                stmt.setString(3, usernameValue);
+                stmt.executeUpdate();
                 return true;
-            } catch (SQLException exception) {
-                logger.error("更新玩家用户名失败", exception);
-                return false;
             }
-        } finally {
-            lifecycleLock.readLock().unlock();
-        }
+        });
     }
 
-    /**
-     * 获取玩家路由
-     */
     public String getRoute(UUID uuid) {
         if (uuid == null) {
             return null;
         }
-
-        lifecycleLock.readLock().lock();
-        try {
-            JdbcConnectionPool pool = connectionPool;
-            if (closed.get() || pool == null) {
-                return null;
-            }
-            try (Connection conn = pool.getConnection();
-                 PreparedStatement pstmt = conn.prepareStatement(SQL_GET_ROUTE)) {
+        return execute(null, "获取路由失败", conn -> {
+            try (PreparedStatement pstmt = conn.prepareStatement(SQL_GET_ROUTE)) {
                 pstmt.setString(1, uuid.toString());
                 try (ResultSet rs = pstmt.executeQuery()) {
-                    if (rs.next()) {
-                        return rs.getString("route_name");
-                    }
+                    return rs.next() ? rs.getString("route_name") : null;
                 }
-            } catch (SQLException e) {
-                logger.error("获取路由失败", e);
             }
-            return null;
-        } finally {
-            lifecycleLock.readLock().unlock();
-        }
+        });
     }
 
-    /**
-     * 获取所有玩家路由
-     */
     public Map<UUID, String> getAllRoutes() {
-        Map<UUID, String> routes = new HashMap<>();
-
-        lifecycleLock.readLock().lock();
-        try {
-            JdbcConnectionPool pool = connectionPool;
-            if (closed.get() || pool == null) {
-                return routes;
-            }
-            try (Connection conn = pool.getConnection();
-                 Statement stmt = conn.createStatement();
+        return execute(new HashMap<>(), "获取所有路由失败", conn -> {
+            Map<UUID, String> routes = new HashMap<>();
+            try (Statement stmt = conn.createStatement();
                  ResultSet rs = stmt.executeQuery(SQL_GET_ALL_ROUTES)) {
                 while (rs.next()) {
                     String uuidStr = rs.getString("uuid");
-                    String routeName = rs.getString("route_name");
                     if (uuidStr == null) {
                         continue;
                     }
                     try {
-                        routes.put(UUID.fromString(uuidStr), routeName);
+                        routes.put(UUID.fromString(uuidStr), rs.getString("route_name"));
                     } catch (IllegalArgumentException e) {
                         logger.warn("跳过无效的 UUID: {}", uuidStr);
                     }
                 }
-            } catch (SQLException e) {
-                logger.error("获取所有路由失败", e);
             }
             return routes;
-        } finally {
-            lifecycleLock.readLock().unlock();
-        }
+        });
     }
 
-    /**
-     * 通过玩家用户名查询 UUID（走 last_username_lower 索引并优先返回最近更新的记录）
-     */
     public Optional<UUID> getUuidByUsername(String username) {
         String normalized = normalizeUsername(username);
         if (normalized == null) {
             return Optional.empty();
         }
-
-        lifecycleLock.readLock().lock();
-        try {
-            JdbcConnectionPool pool = connectionPool;
-            if (closed.get() || pool == null) {
-                return Optional.empty();
-            }
-            try (Connection conn = pool.getConnection();
-                 PreparedStatement pstmt = conn.prepareStatement(SQL_GET_UUID_BY_USERNAME)) {
+        return execute(Optional.empty(), "通过用户名查询玩家 UUID 失败", conn -> {
+            try (PreparedStatement pstmt = conn.prepareStatement(SQL_GET_UUID_BY_USERNAME)) {
                 pstmt.setString(1, normalized.toLowerCase(Locale.ROOT));
                 try (ResultSet rs = pstmt.executeQuery()) {
                     if (rs.next()) {
@@ -340,127 +248,53 @@ public class DatabaseManager {
                             }
                         }
                     }
+                    return Optional.empty();
                 }
-            } catch (SQLException e) {
-                logger.error("通过用户名查询玩家 UUID 失败", e);
             }
-            return Optional.empty();
-        } finally {
-            lifecycleLock.readLock().unlock();
-        }
+        });
     }
 
-    /**
-     * 根据 UUID 获取最近一次记录的用户名
-     */
     public Optional<String> getLastUsername(UUID uuid) {
         if (uuid == null) {
             return Optional.empty();
         }
-
-        lifecycleLock.readLock().lock();
-        try {
-            JdbcConnectionPool pool = connectionPool;
-            if (closed.get() || pool == null) {
-                return Optional.empty();
-            }
-            try (Connection conn = pool.getConnection();
-                 PreparedStatement pstmt = conn.prepareStatement(SQL_GET_LAST_USERNAME)) {
+        return execute(Optional.empty(), "查询玩家用户名记录失败", conn -> {
+            try (PreparedStatement pstmt = conn.prepareStatement(SQL_GET_LAST_USERNAME)) {
                 pstmt.setString(1, uuid.toString());
                 try (ResultSet rs = pstmt.executeQuery()) {
-                    if (rs.next()) {
-                        return Optional.ofNullable(rs.getString("last_username"));
-                    }
+                    return rs.next() ? Optional.ofNullable(rs.getString("last_username")) : Optional.empty();
                 }
-            } catch (SQLException e) {
-                logger.error("查询玩家 {} 的用户名记录失败", uuid, e);
             }
-            return Optional.empty();
-        } finally {
-            lifecycleLock.readLock().unlock();
-        }
+        });
     }
 
-    /**
-     * 删除玩家路由
-     */
     public void deleteRoute(UUID uuid) {
         if (uuid == null) {
             return;
         }
-
-        lifecycleLock.readLock().lock();
-        try {
-            JdbcConnectionPool pool = connectionPool;
-            if (closed.get() || pool == null) {
-                return;
-            }
-            try (Connection conn = pool.getConnection();
-                 PreparedStatement pstmt = conn.prepareStatement(SQL_DELETE_ROUTE)) {
+        execute(null, "删除路由失败", conn -> {
+            try (PreparedStatement pstmt = conn.prepareStatement(SQL_DELETE_ROUTE)) {
                 pstmt.setString(1, uuid.toString());
                 pstmt.executeUpdate();
                 logDebug("已删除玩家 {} 的路由记录", uuid);
-            } catch (SQLException e) {
-                logger.error("删除路由失败", e);
+                return null;
             }
-        } finally {
-            lifecycleLock.readLock().unlock();
-        }
+        });
     }
 
-    /**
-     * 获取路由统计信息
-     */
     public Map<String, Integer> getRouteStatistics() {
-        Map<String, Integer> stats = new HashMap<>();
-
-        lifecycleLock.readLock().lock();
-        try {
-            JdbcConnectionPool pool = connectionPool;
-            if (closed.get() || pool == null) {
-                return stats;
-            }
-            try (Connection conn = pool.getConnection();
-                 Statement stmt = conn.createStatement();
+        return execute(new HashMap<>(), "获取路由统计失败", conn -> {
+            Map<String, Integer> stats = new HashMap<>();
+            try (Statement stmt = conn.createStatement();
                  ResultSet rs = stmt.executeQuery(SQL_ROUTE_STATISTICS)) {
                 while (rs.next()) {
                     stats.put(rs.getString("route_name"), rs.getInt("count"));
                 }
-            } catch (SQLException e) {
-                logger.error("获取路由统计失败", e);
             }
             return stats;
-        } finally {
-            lifecycleLock.readLock().unlock();
-        }
+        });
     }
 
-    /**
-     * 获取已存储的路由记录总数
-     */
-    public int getRouteCount() {
-        lifecycleLock.readLock().lock();
-        try {
-            JdbcConnectionPool pool = connectionPool;
-            if (closed.get() || pool == null) {
-                return 0;
-            }
-            try (Connection conn = pool.getConnection();
-                 Statement stmt = conn.createStatement();
-                 ResultSet rs = stmt.executeQuery(SQL_ROUTE_COUNT)) {
-                return rs.next() ? rs.getInt(1) : 0;
-            } catch (SQLException e) {
-                logger.error("统计路由记录数失败", e);
-                return 0;
-            }
-        } finally {
-            lifecycleLock.readLock().unlock();
-        }
-    }
-
-    /**
-     * 关闭数据库连接池（幂等，等待在途查询完成后安全释放资源）
-     */
     public void close() {
         if (!closed.compareAndSet(false, true)) {
             return;
