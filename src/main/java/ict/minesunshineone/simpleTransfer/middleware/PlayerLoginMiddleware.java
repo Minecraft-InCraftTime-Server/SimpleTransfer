@@ -47,12 +47,16 @@ public final class PlayerLoginMiddleware {
         this.executor.allowCoreThreadTimeOut(true);
     }
 
+    private static final LoginResult SHUTTING_DOWN = new LoginResult(LoginState.REJECTED, "服务器正在关闭，请稍后重试");
+    private static final LoginResult BUSY = new LoginResult(LoginState.REJECTED, "服务器繁忙，请稍后重试");
+    private static final LoginResult FAILED = new LoginResult(LoginState.REJECTED, "登录路由处理失败，请稍后重试");
+
     public CompletableFuture<LoginResult> processPlayerLogin(Player player) {
-        if (player == null || !player.isActive()) {
+        if (!player.isActive()) {
             return CompletableFuture.completedFuture(LoginResult.completed());
         }
         if (stopped) {
-            return CompletableFuture.completedFuture(new LoginResult(LoginState.REJECTED, "服务器正在关闭，请稍后重试"));
+            return CompletableFuture.completedFuture(SHUTTING_DOWN);
         }
         CompletableFuture<LoginResult> created = new CompletableFuture<>();
         CompletableFuture<LoginResult> existing = logins.putIfAbsent(player, created);
@@ -61,9 +65,7 @@ public final class PlayerLoginMiddleware {
         }
         if (stopped || !player.isActive()) {
             logins.remove(player, created);
-            created.complete(stopped
-                    ? new LoginResult(LoginState.REJECTED, "服务器正在关闭，请稍后重试")
-                    : LoginResult.completed());
+            created.complete(stopped ? SHUTTING_DOWN : LoginResult.completed());
             return created;
         }
         try {
@@ -71,7 +73,7 @@ public final class PlayerLoginMiddleware {
         } catch (RejectedExecutionException exception) {
             logins.remove(player, created);
             logger.warn("登录路由队列已满或正在关闭，玩家 {} 请稍后重试", player.getUsername());
-            created.complete(new LoginResult(LoginState.REJECTED, "服务器繁忙，请稍后重试"));
+            created.complete(BUSY);
         }
         return created;
     }
@@ -82,11 +84,10 @@ public final class PlayerLoginMiddleware {
                 future.complete(LoginResult.completed());
                 return;
             }
-            LoginResult result = process(player);
-            future.complete(result == null ? LoginResult.completed() : result);
+            future.complete(process(player));
         } catch (Throwable exception) {
             logger.error("玩家 {} 登录路由处理失败", player.getUsername(), exception);
-            future.complete(new LoginResult(LoginState.REJECTED, "登录路由处理失败，请稍后重试"));
+            future.complete(FAILED);
         } finally {
             logins.remove(player, future);
         }

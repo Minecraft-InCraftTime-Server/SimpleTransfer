@@ -41,7 +41,7 @@ public final class PlayerConnectionManager {
     }
 
     public void initializePlayer(Player player) {
-        if (player == null || !player.isActive()) {
+        if (!player.isActive()) {
             return;
         }
         UUID uuid = player.getUniqueId();
@@ -55,20 +55,17 @@ public final class PlayerConnectionManager {
         ipDetector.detectIPInfo(player);
         if (player.isActive()) {
             latency.initializePlayer(uuid);
-            // 防止初始化尾部与 DisconnectEvent 并发导致离线玩家残留内存状态
-            if (!player.isActive() && !hasNewerSession(uuid, player)) {
-                latency.onPlayerDisconnect(uuid);
-                ipDetector.onPlayerDisconnect(uuid);
+            if (player.isActive()) {
+                return;
             }
-        } else if (!hasNewerSession(uuid, player)) {
+        }
+        if (!hasNewerSession(uuid, player)) {
+            latency.onPlayerDisconnect(uuid);
             ipDetector.onPlayerDisconnect(uuid);
         }
     }
 
     public void onPlayerDisconnect(Player player) {
-        if (player == null) {
-            return;
-        }
         UUID uuid = player.getUniqueId();
         transfers.onDisconnect(player);
         if (hasNewerSession(uuid, player)) {
@@ -95,7 +92,7 @@ public final class PlayerConnectionManager {
     public boolean isServerRecentlyFailed(UUID uuid, String route) { return failures.isServerRecentlyFailed(uuid, route); }
 
     public void recordLatency(Player player, long ping) {
-        if (player == null || ping <= 0) {
+        if (ping <= 0) {
             return;
         }
         UUID uuid = player.getUniqueId();
@@ -106,22 +103,16 @@ public final class PlayerConnectionManager {
     }
 
     public String findConnectedRoute(Player player) {
-        if (player == null) {
-            return null;
-        }
         InetSocketAddress virtualHost = player.getVirtualHost().orElse(null);
         return virtualHost == null ? null : config.findConnectedRoute(virtualHost);
     }
 
     public String getCurrentRoute(UUID uuid) {
-        if (uuid == null) {
-            return null;
-        }
-        return proxy.getPlayer(uuid).map(this::findConnectedRoute).orElse(null);
+        return uuid == null ? null : proxy.getPlayer(uuid).map(this::findConnectedRoute).orElse(null);
     }
 
     public boolean shouldAutoTransferToHistory(Player player) {
-        if (player == null || !canAutoTransfer(player)) {
+        if (!canAutoTransfer(player)) {
             return false;
         }
         UUID uuid = player.getUniqueId();

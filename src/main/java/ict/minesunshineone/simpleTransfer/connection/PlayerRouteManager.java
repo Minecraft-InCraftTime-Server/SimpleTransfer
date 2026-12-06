@@ -163,9 +163,6 @@ public final class PlayerRouteManager {
     }
 
     private <T> CompletableFuture<T> submitTask(Supplier<T> task, T fallback, boolean warnOnFalse) {
-        if (stopped) {
-            return CompletableFuture.completedFuture(fallback);
-        }
         CompletableFuture<T> future = new CompletableFuture<>();
         PendingTask<T> entry = new PendingTask<>(future, fallback);
         pending.add(entry);

@@ -162,18 +162,13 @@ public class PlayerLatencyMonitor {
             return;
         }
         UUID uuid = player.getUniqueId();
-
-        // 检查是否应该监控该玩家（登录10秒后才开始）
         if (!shouldMonitorPing(uuid, currentRoute)) {
             return;
         }
-
         LatencyWindow window = latencyHistory.get(uuid);
         if (window == null) {
             return;
         }
-
-        // 无包装对象分配地写入环形缓冲区，仅在满足样本数且冷却结束时创建快照
         long[] snapshot = window.addAndSnapshotIfReady(latency, uuid, lastPingWarningTime);
         if (snapshot != null) {
             checkAndSendLatencyReport(player, snapshot, currentRoute);
@@ -181,13 +176,10 @@ public class PlayerLatencyMonitor {
     }
 
     /**
-     * 检查并发送延迟报告（基于网络监控最佳实践的高级算法）
+     * 检查并发送延迟报告
      */
     private void checkAndSendLatencyReport(Player player, long[] history, String currentRoute) {
         UUID uuid = player.getUniqueId();
-        if (history.length < MIN_SAMPLES_FOR_WARNING || !latencyHistory.containsKey(uuid)) {
-            return;
-        }
         Long lastWarningTime = lastPingWarningTime.get(uuid);
         long currentTime = System.currentTimeMillis();
         if (lastWarningTime != null && currentTime - lastWarningTime < PING_WARNING_COOLDOWN) {
