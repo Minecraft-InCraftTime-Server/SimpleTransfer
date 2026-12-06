@@ -1,17 +1,21 @@
 package ict.minesunshineone.simpleTransfer.connection;
 
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.velocitypowered.api.proxy.Player;
 import ict.minesunshineone.simpleTransfer.config.ConfigManager;
-import ict.minesunshineone.simpleTransfer.model.ServerInfo;
 import ict.minesunshineone.simpleTransfer.message.Messages;
+import ict.minesunshineone.simpleTransfer.model.ServerInfo;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.slf4j.Logger;
 
-import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
-import com.github.benmanes.caffeine.cache.Caffeine;
 import java.time.Duration;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
 
 /**
  * 玩家延迟监控器
@@ -27,18 +31,21 @@ public class PlayerLatencyMonitor {
     private final ConfigManager configManager;
     private final PlayerIPDetector ipDetector; // 依赖IP检测器获取运营商信息
 
-    // 玩家延迟记录 UUID -> List<LatencyRecord>
-    private final Map<UUID, List<LatencyRecord>> latencyHistory = new ConcurrentHashMap<>();
+    // 玩家延迟记录 UUID -> 固定大小环形缓冲区（有界 + 过期保护，防止异常场景泄漏）
+    private final Map<UUID, LatencyWindow> latencyHistory = Caffeine.newBuilder()
+            .maximumSize(10000).expireAfterAccess(Duration.ofHours(6)).<UUID, LatencyWindow>build().asMap();
 
     // 玩家延迟监控开关 UUID -> 是否启用（默认启用）
     private final Map<UUID, Boolean> pingMonitorEnabled = Caffeine.newBuilder()
             .maximumSize(10000).expireAfterAccess(Duration.ofDays(30)).<UUID, Boolean>build().asMap();
 
     // 玩家最后一次收到延迟警告的时间 UUID -> 时间戳(毫秒)
-    private final Map<UUID, Long> lastPingWarningTime = new ConcurrentHashMap<>();
+    private final Map<UUID, Long> lastPingWarningTime = Caffeine.newBuilder()
+            .maximumSize(10000).expireAfterAccess(Duration.ofHours(6)).<UUID, Long>build().asMap();
 
     // 玩家登录时间 UUID -> 时间戳(毫秒) - 用于延迟监控延迟启动
-    private final Map<UUID, Long> playerLoginTime = new ConcurrentHashMap<>();
+    private final Map<UUID, Long> playerLoginTime = Caffeine.newBuilder()
+            .maximumSize(10000).expireAfterAccess(Duration.ofHours(6)).<UUID, Long>build().asMap();
 
     // ========== 延迟监控性能优化参数（基于网络监控最佳实践）==========
     // 参考：Azure Network Latency Monitoring, TCP/IP Performance Tuning
@@ -57,8 +64,8 @@ public class PlayerLatencyMonitor {
     private static final double LATENCY_VARIANCE_THRESHOLD = 0.3; // 延迟方差阈值 30%（检测稳定性）
 
     // 时间窗口控制
-    private static final long PING_WARNING_COOLDOWN = 120000; // 警告冷却 120秒（2分钟，避免频繁骚扰）
-    private static final long PING_MONITOR_DELAY = 10000; // 登录后10秒才开始监控（TCP连接稳定期）
+    private static final long PING_WARNING_COOLDOWN = 120000L; // 警告冷却 120秒（2分钟，避免频繁骚扰）
+    private static final long PING_MONITOR_DELAY = 10000L; // 登录后10秒才开始监控（TCP连接稳定期）
 
     public PlayerLatencyMonitor(Logger logger, ConfigManager configManager,
             PlayerIPDetector ipDetector) {
@@ -68,53 +75,73 @@ public class PlayerLatencyMonitor {
     }
 
     /**
-     * 初始化玩家的延迟监控数据
+     * 初始化玩家的延迟监控数据（快速重连时重置窗口和警告冷却，避免沿用旧线路样本）
      */
     public void initializePlayer(UUID uuid) {
-        latencyHistory.putIfAbsent(uuid, Collections.synchronizedList(new ArrayList<>()));
+        if (uuid == null) {
+            return;
+        }
+        latencyHistory.put(uuid, new LatencyWindow());
         playerLoginTime.put(uuid, System.currentTimeMillis());
-        pingMonitorEnabled.putIfAbsent(uuid, true);
+        lastPingWarningTime.remove(uuid);
+        pingMonitorEnabled.putIfAbsent(uuid, Boolean.TRUE);
     }
 
     /**
      * 玩家断开连接时清理数据
      */
     public void onPlayerDisconnect(UUID uuid) {
+        if (uuid == null) {
+            return;
+        }
         latencyHistory.remove(uuid);
         playerLoginTime.remove(uuid);
         lastPingWarningTime.remove(uuid);
         // 注意：不清理 pingMonitorEnabled，让设置在重连后依然生效
     }
 
+    void shutdown() {
+        latencyHistory.clear();
+        playerLoginTime.clear();
+        lastPingWarningTime.clear();
+        pingMonitorEnabled.clear();
+    }
+
+    boolean isInitialized(UUID uuid) {
+        return uuid != null && latencyHistory.containsKey(uuid);
+    }
+
     /**
      * 检查玩家是否启用延迟监控
      */
     public boolean isPingMonitorEnabled(UUID uuid) {
-        return pingMonitorEnabled.getOrDefault(uuid, true);
+        return uuid == null || pingMonitorEnabled.getOrDefault(uuid, Boolean.TRUE);
     }
 
     /**
      * 设置玩家延迟监控开关
      */
     public void setPingMonitorEnabled(UUID uuid, boolean enabled) {
-        pingMonitorEnabled.put(uuid, enabled);
+        if (uuid != null) {
+            pingMonitorEnabled.put(uuid, enabled);
+        }
     }
 
     /**
      * 检查是否应该监控该玩家的延迟（登录10秒后才开始）
      */
     public boolean shouldMonitorPing(UUID uuid, String currentRoute) {
-        if (!isPingMonitorEnabled(uuid)) {
-            return false;
-        }
-
-        // 海外玩家不监控延迟（通过IP检测器判断）
-        if (ipDetector.isForeignPlayer(uuid)) {
+        if (uuid == null || !isPingMonitorEnabled(uuid)) {
             return false;
         }
 
         // 使用 HY 线路的玩家不监控延迟（HY 线路专为高延迟设计）
         if ("hy".equalsIgnoreCase(currentRoute)) {
+            return false;
+        }
+
+        // 海外玩家不监控延迟（通过IP检测器判断）
+        if (ipDetector.isForeignPlayer(uuid)) {
             return false;
         }
 
@@ -131,7 +158,7 @@ public class PlayerLatencyMonitor {
      * 记录玩家延迟
      */
     public void recordLatency(Player player, long latency, String currentRoute) {
-        if (latency <= 0) {
+        if (player == null || latency <= 0) {
             return;
         }
         UUID uuid = player.getUniqueId();
@@ -141,49 +168,29 @@ public class PlayerLatencyMonitor {
             return;
         }
 
-        List<LatencyRecord> history = latencyHistory.get(uuid);
-
-        if (history == null) {
+        LatencyWindow window = latencyHistory.get(uuid);
+        if (window == null) {
             return;
         }
 
-        // 添加记录
-        long[] snapshot;
-        synchronized (history) {
-            history.add(new LatencyRecord(latency));
-            while (history.size() > LATENCY_HISTORY_SIZE) {
-                history.remove(0);
-            }
-            Long lastWarning = lastPingWarningTime.get(uuid);
-            if (history.size() < MIN_SAMPLES_FOR_WARNING
-                    || (lastWarning != null && System.currentTimeMillis() - lastWarning < PING_WARNING_COOLDOWN)) {
-                return;
-            }
-            snapshot = new long[history.size()];
-            for (int sampleIndex = 0; sampleIndex < snapshot.length; sampleIndex++) {
-                snapshot[sampleIndex] = history.get(sampleIndex).latency;
-            }
+        // 无包装对象分配地写入环形缓冲区，仅在满足样本数且冷却结束时创建快照
+        long[] snapshot = window.addAndSnapshotIfReady(latency, uuid, lastPingWarningTime);
+        if (snapshot != null) {
+            checkAndSendLatencyReport(player, snapshot, currentRoute);
         }
-        checkAndSendLatencyReport(player, snapshot, currentRoute);
     }
 
     /**
      * 检查并发送延迟报告（基于网络监控最佳实践的高级算法）
-     * 
-     * 采用以下策略防止误报：
-     * 1. 异常值过滤（P95 百分位数）
-     * 2. 统计学方差检测（稳定性分析）
-     * 3. 滑动窗口采样
-     * 4. 双重阈值判断（次数 + 占比）
-     * 
-     * 参考：Azure Network Monitoring, TCP/IP Performance Tuning
      */
     private void checkAndSendLatencyReport(Player player, long[] history, String currentRoute) {
         UUID uuid = player.getUniqueId();
+        if (history.length < MIN_SAMPLES_FOR_WARNING || !latencyHistory.containsKey(uuid)) {
+            return;
+        }
         Long lastWarningTime = lastPingWarningTime.get(uuid);
         long currentTime = System.currentTimeMillis();
-        if (history.length < MIN_SAMPLES_FOR_WARNING
-                || (lastWarningTime != null && currentTime - lastWarningTime < PING_WARNING_COOLDOWN)) {
+        if (lastWarningTime != null && currentTime - lastWarningTime < PING_WARNING_COOLDOWN) {
             return;
         }
         long sum = 0;
@@ -194,8 +201,12 @@ public class PlayerLatencyMonitor {
         int threshold = configManager.getPingThreshold();
         for (long latency : history) {
             sum += latency;
-            max = Math.max(max, latency);
-            min = Math.min(min, latency);
+            if (latency > max) {
+                max = latency;
+            }
+            if (latency < min) {
+                min = latency;
+            }
             if (latency > threshold) {
                 highLatencyCount++;
                 if (latency > CRITICAL_LATENCY_THRESHOLD) {
@@ -210,7 +221,7 @@ public class PlayerLatencyMonitor {
             variance += difference * difference;
         }
         double stdDev = Math.sqrt(variance / history.length);
-        double coefficientOfVariation = stdDev / avgLatency;
+        double coefficientOfVariation = avgLatency > 0 ? (stdDev / avgLatency) : 0;
         double highLatencyRatio = (double) highLatencyCount / history.length;
         boolean shouldAlert = highLatencyRatio >= HIGH_LATENCY_RATIO && highLatencyCount >= HIGH_LATENCY_COUNT_THRESHOLD;
         String alertLevel = "WARNING";
@@ -222,7 +233,7 @@ public class PlayerLatencyMonitor {
             shouldAlert = true;
             alertLevel = "UNSTABLE";
         }
-        if (!shouldAlert) {
+        if (!shouldAlert || !latencyHistory.containsKey(uuid)) {
             return;
         }
         boolean reserved = lastWarningTime == null
@@ -231,7 +242,12 @@ public class PlayerLatencyMonitor {
         if (!reserved) {
             return;
         }
-        sendLatencyReport(player, Math.round(avgLatency), highLatencyCount, currentRoute);
+        // 二次检查避免与 onPlayerDisconnect 并发导致已离线 UUID 重新写入 lastPingWarningTime
+        if (!latencyHistory.containsKey(uuid)) {
+            lastPingWarningTime.remove(uuid, currentTime);
+            return;
+        }
+        sendLatencyReport(player, Math.round(avgLatency), highLatencyCount, currentRoute, threshold);
         logDebug("延迟警告 [{}] → {} | 平均: {}ms | 标准差: {}ms | 变异系数: {} | 高延迟: {}/{} ({}%) | 范围: {}-{}ms",
                 alertLevel, player.getUsername(), avgLatency, stdDev, coefficientOfVariation,
                 highLatencyCount, history.length, highLatencyRatio * 100, min, max);
@@ -240,9 +256,13 @@ public class PlayerLatencyMonitor {
     /**
      * 发送延迟报告（聊天消息）
      */
-    private void sendLatencyReport(Player player, long avgLatency, int highLatencyCount, String currentRoute) {
-        Messages.send(player, configManager.getWarningMessage().replace("{ping}", Long.toString(avgLatency)), NamedTextColor.YELLOW);
-        Messages.send(player, "平均 " + avgLatency + "ms · 阈值 " + configManager.getPingThreshold()
+    private void sendLatencyReport(Player player, long avgLatency, int highLatencyCount, String currentRoute, int threshold) {
+        String warningTemplate = configManager.getWarningMessage();
+        if (warningTemplate == null) {
+            warningTemplate = "您的延迟较高 ({ping}ms)";
+        }
+        Messages.send(player, warningTemplate.replace("{ping}", Long.toString(avgLatency)), NamedTextColor.YELLOW);
+        Messages.send(player, "平均 " + avgLatency + "ms · 阈值 " + threshold
                 + "ms · 当前入口 " + (currentRoute == null ? "默认" : currentRoute), Messages.MUTED);
         String isp = ipDetector.getPlayerISP(player.getUniqueId());
         List<Map.Entry<String, ServerInfo>> recommendations = configManager.getTransferServers().entrySet().stream()
@@ -265,70 +285,75 @@ public class PlayerLatencyMonitor {
     }
 
     private boolean matchesISP(String routeName, ServerInfo route, String isp) {
-        if (isp == null || isp.isBlank()) {
+        if (isp == null || isp.isBlank() || route == null) {
             return false;
         }
+        String description = route.getDescription();
+        if (description != null && description.contains(isp)) {
+            return true;
+        }
         String name = routeName.toLowerCase(Locale.ROOT);
-        return route.getDescription().contains(isp) || (isp.contains("电信") && name.contains("dx"))
-                || (isp.contains("联通") && name.contains("lt")) || (isp.contains("移动") && name.contains("yd"));
+        return (isp.contains("电信") && name.contains("dx"))
+                || (isp.contains("联通") && name.contains("lt"))
+                || (isp.contains("移动") && name.contains("yd"));
     }
 
     public LatencyStatistics getLatencyStatistics(UUID playerUUID) {
-        List<LatencyRecord> history = latencyHistory.get(playerUUID);
-        if (history == null || history.isEmpty()) {
+        if (playerUUID == null) {
+            return null;
+        }
+        LatencyWindow window = latencyHistory.get(playerUUID);
+        if (window == null) {
             return null;
         }
 
-        // 计算统计数据
-        List<Long> latencies;
-        synchronized (history) {
-            latencies = history.stream().map(record -> record.latency).filter(value -> value > 0).toList();
-        }
-        if (latencies.isEmpty()) {
+        long[] samples = window.snapshot();
+        int sampleCount = samples.length;
+        if (sampleCount == 0) {
             return null;
         }
-        int sampleCount = latencies.size();
 
-        // 基本统计
-        long minPing = Collections.min(latencies);
-        long maxPing = Collections.max(latencies);
-        double avgPing = latencies.stream().mapToLong(Long::longValue).average().orElse(0);
-
-        // 标准差
-        double variance = latencies.stream()
-                .mapToDouble(l -> Math.pow(l - avgPing, 2))
-                .average()
-                .orElse(0);
-        double stdDev = Math.sqrt(variance);
-
-        // 变异系数 (Coefficient of Variation)
-        double coefficientOfVariation = avgPing > 0 ? (stdDev / avgPing) : 0;
-
-        // 百分位数计算
-        List<Long> sortedLatencies = new ArrayList<>(latencies);
-        Collections.sort(sortedLatencies);
-        long p50 = getPercentile(sortedLatencies, 0.50);
-        long p95 = getPercentile(sortedLatencies, 0.95);
-        long p99 = getPercentile(sortedLatencies, 0.99);
-
-        // 判断警告状态 (多级判断,优先级从高到低)
-        String alertStatus = "正常";
-
-        // 1. 严重延迟: 平均延迟 >400ms 或 P95 >300ms
-        if (avgPing > CRITICAL_LATENCY_THRESHOLD || p95 > PING_SPIKE_THRESHOLD) {
-            alertStatus = "严重";
-        }
-        // 2. 警告: 平均延迟 >100ms 且高延迟占比 >=60%
-        else if (avgPing > configManager.getPingThreshold()) {
-            long highLatencyCount = latencies.stream().filter(l -> l > configManager.getPingThreshold()).count();
-            if (highLatencyCount >= HIGH_LATENCY_COUNT_THRESHOLD) {
-                alertStatus = "警告";
+        int threshold = configManager.getPingThreshold();
+        long minPing = Long.MAX_VALUE;
+        long maxPing = Long.MIN_VALUE;
+        long sum = 0;
+        int highLatencyCount = 0;
+        for (long sample : samples) {
+            sum += sample;
+            if (sample < minPing) {
+                minPing = sample;
+            }
+            if (sample > maxPing) {
+                maxPing = sample;
+            }
+            if (sample > threshold) {
+                highLatencyCount++;
             }
         }
+        double avgPing = (double) sum / sampleCount;
 
-        // 3. 不稳定: 变异系数 >50% 且平均延迟 >80ms (避免低延迟误判)
-        // 低延迟场景下(如30ms),即使波动50%也只是15ms抖动,影响不大
-        if (coefficientOfVariation > 0.5 && avgPing > 80) {
+        // 标准差与变异系数（避免装箱和 Math.pow）
+        double varianceSum = 0;
+        for (long sample : samples) {
+            double diff = sample - avgPing;
+            varianceSum += diff * diff;
+        }
+        double stdDev = Math.sqrt(varianceSum / sampleCount);
+        double coefficientOfVariation = avgPing > 0 ? (stdDev / avgPing) : 0;
+
+        // 原地对基本类型数组排序计算百分位数（零装箱）
+        Arrays.sort(samples);
+        long p50 = getPercentile(samples, 0.50);
+        long p95 = getPercentile(samples, 0.95);
+        long p99 = getPercentile(samples, 0.99);
+
+        // 判断警告状态 (多级判断，优先级从高到低: 严重 > 警告 > 不稳定 > 正常)
+        String alertStatus = "正常";
+        if (avgPing > CRITICAL_LATENCY_THRESHOLD || p95 > PING_SPIKE_THRESHOLD) {
+            alertStatus = "严重";
+        } else if (avgPing > threshold && highLatencyCount >= HIGH_LATENCY_COUNT_THRESHOLD) {
+            alertStatus = "警告";
+        } else if (coefficientOfVariation > 0.5 && avgPing > 80) {
             alertStatus = "不稳定";
         }
 
@@ -341,12 +366,13 @@ public class PlayerLatencyMonitor {
     /**
      * 计算百分位数
      */
-    private long getPercentile(List<Long> sortedList, double percentile) {
-        if (sortedList.isEmpty())
+    private static long getPercentile(long[] sortedSamples, double percentile) {
+        if (sortedSamples.length == 0) {
             return 0;
-        int index = (int) Math.ceil(percentile * sortedList.size()) - 1;
-        index = Math.max(0, Math.min(index, sortedList.size() - 1));
-        return sortedList.get(index);
+        }
+        int index = (int) Math.ceil(percentile * sortedSamples.length) - 1;
+        index = Math.max(0, Math.min(index, sortedSamples.length - 1));
+        return sortedSamples[index];
     }
 
     /**
@@ -359,13 +385,48 @@ public class PlayerLatencyMonitor {
     }
 
     /**
-     * 延迟记录
+     * 固定容量原始类型环形缓冲区（零样本对象分配）
      */
-    private static class LatencyRecord {
-        final long latency;
+    private static final class LatencyWindow {
+        private final long[] buffer = new long[LATENCY_HISTORY_SIZE];
+        private int head;
+        private int count;
 
-        LatencyRecord(long latency) {
-            this.latency = latency;
+        synchronized long[] addAndSnapshotIfReady(long latency, UUID uuid, Map<UUID, Long> lastWarningMap) {
+            buffer[head] = latency;
+            head = (head + 1) % buffer.length;
+            if (count < buffer.length) {
+                count++;
+            }
+            if (count < MIN_SAMPLES_FOR_WARNING) {
+                return null;
+            }
+            Long lastWarning = lastWarningMap.get(uuid);
+            if (lastWarning != null && System.currentTimeMillis() - lastWarning < PING_WARNING_COOLDOWN) {
+                return null;
+            }
+            return copySamples();
+        }
+
+        synchronized long[] snapshot() {
+            if (count == 0) {
+                return new long[0];
+            }
+            return copySamples();
+        }
+
+        private long[] copySamples() {
+            long[] result = new long[count];
+            if (count < buffer.length) {
+                System.arraycopy(buffer, 0, result, 0, count);
+            } else {
+                int firstPart = buffer.length - head;
+                System.arraycopy(buffer, head, result, 0, firstPart);
+                if (head > 0) {
+                    System.arraycopy(buffer, 0, result, firstPart, head);
+                }
+            }
+            return result;
         }
     }
 
