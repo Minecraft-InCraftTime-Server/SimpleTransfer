@@ -1,116 +1,241 @@
 package ict.minesunshineone.simpleTransfer.command;
 
 import com.velocitypowered.api.command.CommandSource;
-
+import com.velocitypowered.api.proxy.Player;
+import com.velocitypowered.api.proxy.ProxyServer;
+import com.velocitypowered.api.scheduler.Scheduler;
 import ict.minesunshineone.simpleTransfer.config.ConfigManager;
+import ict.minesunshineone.simpleTransfer.config.TransferRule;
 import ict.minesunshineone.simpleTransfer.connection.PlayerConnectionManager;
 import ict.minesunshineone.simpleTransfer.message.Messages;
+import ict.minesunshineone.simpleTransfer.model.ServerInfo;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextColor;
 
+import java.util.Collection;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+
 /**
  * 子命令基类
- * 提供通用工具方法
+ * 提供统一视觉组件、权限过滤、补全、玩家查找与异步调度工具
  */
 public abstract class AbstractSubCommand implements SubCommand {
 
     protected final ConfigManager configManager;
     protected final PlayerConnectionManager connectionManager;
 
-    // 常用颜色常量
-    protected static final TextColor COLOR_PRIMARY = TextColor.color(0x00DDFF);
-    protected static final TextColor COLOR_SUCCESS = TextColor.color(0x00FF88);
-    protected static final TextColor COLOR_WARNING = TextColor.color(0xFFDD00);
-    protected static final TextColor COLOR_ERROR = TextColor.color(0xFFAAAA);
-    protected static final TextColor COLOR_INFO = TextColor.color(0xAAFFFF);
-    protected static final TextColor COLOR_MUTED = TextColor.color(0xAAAAAA);
-    protected static final TextColor COLOR_TITLE = TextColor.color(0x00FFFF);
+    protected static final TextColor COLOR_PRIMARY = Messages.ACCENT;
+    protected static final TextColor COLOR_SUCCESS = Messages.SUCCESS;
+    protected static final TextColor COLOR_WARNING = Messages.WARNING;
+    protected static final TextColor COLOR_ERROR = Messages.DANGER;
+    protected static final TextColor COLOR_INFO = Messages.INFO;
+    protected static final TextColor COLOR_MUTED = Messages.MUTED;
+    protected static final TextColor COLOR_TITLE = Messages.TEXT_PRIMARY;
 
     protected AbstractSubCommand(ConfigManager configManager, PlayerConnectionManager connectionManager) {
         this.configManager = configManager;
         this.connectionManager = connectionManager;
     }
 
-    // ========== 消息构建工具方法 ==========
+    // ========== 统一消息与布局工具 ==========
 
-    /**
-     * 发送带箭头前缀的消息
-     */
-    protected void sendPrefixed(CommandSource source, String text, TextColor color) {
-        source.sendMessage(Component.text()
-                .append(Component.text(" ➤ ", COLOR_PRIMARY))
-                .append(Component.text(text, color))
-                .build());
+    protected boolean isInteractive(CommandSource source) {
+        return Messages.isInteractive(source);
     }
 
-    /**
-     * 发送带箭头前缀的键值对消息
-     */
+    protected void sendHeader(CommandSource source, String title, String subtitle) {
+        source.sendMessage(Messages.header(title, subtitle));
+    }
+
+    protected void sendDivider(CommandSource source) {
+        source.sendMessage(Messages.divider());
+    }
+
+    protected void sendSection(CommandSource source, String title) {
+        source.sendMessage(Messages.section(title));
+    }
+
+    protected void sendSection(CommandSource source, String title, String meta) {
+        source.sendMessage(Messages.section(title, meta));
+    }
+
     protected void sendKeyValue(CommandSource source, String key, String value, TextColor valueColor) {
-        source.sendMessage(Component.text()
-                .append(Component.text(" ➤ ", COLOR_PRIMARY))
-                .append(Component.text(key, NamedTextColor.WHITE))
-                .append(Component.text(value, valueColor))
-                .build());
+        source.sendMessage(Messages.kv(key, value, valueColor));
     }
 
-    /**
-     * 发送错误消息
-     */
+    protected void sendKeyValue(CommandSource source, String key, Component value) {
+        source.sendMessage(Messages.kv(key, value));
+    }
+
     protected void sendError(CommandSource source, String message) {
-        Messages.send(source, message, COLOR_ERROR);
+        source.sendMessage(Messages.errorLine(message));
     }
 
-    /**
-     * 发送成功消息
-     */
+    protected void sendWarn(CommandSource source, String message) {
+        source.sendMessage(Messages.warnLine(message));
+    }
+
     protected void sendSuccess(CommandSource source, String message) {
-        Messages.send(source, message, Messages.SUCCESS);
+        source.sendMessage(Messages.successLine(message));
     }
 
-    /**
-     * 发送空行
-     */
+    protected void sendInfo(CommandSource source, String message) {
+        source.sendMessage(Messages.infoLine(message));
+    }
+
+    protected void sendNoPermission(CommandSource source) {
+        String node = getPermissionNode();
+        Component msg = Messages.errorLine("您没有权限执行此命令");
+        if (node != null && isInteractive(source)) {
+            msg = msg.hoverEvent(HoverEvent.showText(Messages.tooltip(
+                    Component.text("缺少权限节点", Messages.DANGER),
+                    Component.text(node, Messages.INFO))));
+        }
+        source.sendMessage(msg);
+    }
+
     protected void sendEmpty(CommandSource source) {
-        source.sendMessage(Component.text(" "));
+        source.sendMessage(Component.empty());
     }
 
-    /**
-     * 发送标题
-     */
-    protected void sendTitle(CommandSource source, String title) {
-        source.sendMessage(Component.text()
-                .append(Component.text("✦ ", NamedTextColor.GOLD))
-                .append(Component.text(title, COLOR_TITLE))
-                .build());
-    }
-
-    /**
-     * 获取延迟颜色
-     */
     protected NamedTextColor getPingColor(long ping) {
-        if (ping < 50) {
-            return NamedTextColor.GREEN;
-        } else if (ping < configManager.getPingThreshold()) {
-            return NamedTextColor.YELLOW;
-        } else {
-            return NamedTextColor.RED;
+        if (ping < 0) {
+            return NamedTextColor.GRAY;
+        }
+        return ping < 50 ? NamedTextColor.GREEN : ping < 120 ? NamedTextColor.YELLOW : NamedTextColor.RED;
+    }
+
+    // ========== 配置、玩家与补全工具 ==========
+
+    protected Map<String, ServerInfo> getServers() {
+        Map<String, ServerInfo> servers = configManager.getTransferServers();
+        return servers != null ? servers : Map.of();
+    }
+
+    protected List<TransferRule> getRules() {
+        List<TransferRule> rules = configManager.getTransferRules();
+        return rules != null ? rules : List.of();
+    }
+
+    protected boolean canUseRoute(CommandSource source, ServerInfo info) {
+        return info != null && (!info.requiresPermission() || source.hasPermission(info.getPermission()));
+    }
+
+    protected String resolveCurrentRoute(Player player) {
+        String route = connectionManager.getCurrentRoute(player.getUniqueId());
+        return route != null ? route : connectionManager.findConnectedRoute(player);
+    }
+
+    protected Player findOnlinePlayer(ProxyServer server, String input) {
+        if (server == null || input == null || input.isBlank()) {
+            return null;
+        }
+        UUID uuid = tryParseUuid(input);
+        return uuid != null ? server.getPlayer(uuid).orElse(null) : server.getPlayer(input).orElse(null);
+    }
+
+    protected UUID tryParseUuid(String input) {
+        if (input == null || input.isBlank()) {
+            return null;
+        }
+        try {
+            return UUID.fromString(input);
+        } catch (IllegalArgumentException ignored) {
+            return null;
         }
     }
 
-    /**
-     * 检查是否为管理员
-     */
+    protected List<String> suggestPlayers(ProxyServer server, String rawPrefix) {
+        if (server == null) {
+            return List.of();
+        }
+        Collection<Player> players = server.getAllPlayers();
+        if (players == null || players.isEmpty()) {
+            return List.of();
+        }
+        String prefix = rawPrefix.toLowerCase(Locale.ROOT);
+        return players.stream()
+                .map(Player::getUsername)
+                .filter(name -> name.toLowerCase(Locale.ROOT).startsWith(prefix))
+                .sorted(String.CASE_INSENSITIVE_ORDER)
+                .toList();
+    }
+
+    protected List<String> suggestRoutes(String rawPrefix) {
+        String prefix = rawPrefix.toLowerCase(Locale.ROOT);
+        return getServers().keySet().stream()
+                .filter(route -> route.toLowerCase(Locale.ROOT).startsWith(prefix))
+                .sorted(String.CASE_INSENSITIVE_ORDER)
+                .toList();
+    }
+
+    protected List<String> suggestPermittedRoutes(CommandSource source, String rawPrefix) {
+        String prefix = rawPrefix.toLowerCase(Locale.ROOT);
+        return getServers().entrySet().stream()
+                .filter(entry -> canUseRoute(source, entry.getValue()))
+                .map(Map.Entry::getKey)
+                .filter(route -> route.toLowerCase(Locale.ROOT).startsWith(prefix))
+                .sorted(String.CASE_INSENSITIVE_ORDER)
+                .toList();
+    }
+
+    protected List<String> suggestOptions(List<String> options, String rawPrefix) {
+        String prefix = rawPrefix.toLowerCase(Locale.ROOT);
+        return options.stream()
+                .filter(option -> option.toLowerCase(Locale.ROOT).startsWith(prefix))
+                .toList();
+    }
+
+    protected int countPlayersOnRoute(ProxyServer server, String routeName) {
+        if (server == null) {
+            return 0;
+        }
+        Collection<Player> players = server.getAllPlayers();
+        if (players == null || players.isEmpty()) {
+            return 0;
+        }
+        int count = 0;
+        for (Player player : players) {
+            if (routeName.equals(connectionManager.findConnectedRoute(player))) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    // ========== 异步调度工具（避免阻塞命令线程，并兼容无 Scheduler 的测试环境） ==========
+
+    protected void runAsync(ProxyServer server, Object plugin, Runnable task) {
+        if (server != null && plugin != null) {
+            Scheduler scheduler = server.getScheduler();
+            if (scheduler != null) {
+                Scheduler.TaskBuilder builder = scheduler.buildTask(plugin, task);
+                if (builder != null) {
+                    builder.schedule();
+                    return;
+                }
+            }
+        }
+        task.run();
+    }
+
+    protected void sendAsync(ProxyServer server, Object plugin, CommandSource source, Component message) {
+        runAsync(server, plugin, () -> source.sendMessage(message));
+    }
+
+    // ========== 权限检查 ==========
+
     protected boolean isAdmin(CommandSource source) {
         return source.hasPermission("simpletransfer.admin");
     }
 
     @Override
     public boolean hasPermission(CommandSource source) {
-        if (isAdminOnly()) {
-            return isAdmin(source);
-        }
-        return true;
+        return !isAdminOnly() || isAdmin(source);
     }
 }

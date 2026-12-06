@@ -6,7 +6,8 @@ import ict.minesunshineone.simpleTransfer.config.ConfigManager;
 import ict.minesunshineone.simpleTransfer.connection.PlayerConnectionManager;
 import ict.minesunshineone.simpleTransfer.model.ServerInfo;
 import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.TextComponent;
+import net.kyori.adventure.text.event.HoverEvent;
 
 import java.util.concurrent.TimeUnit;
 
@@ -24,7 +25,8 @@ public final class PlayerMessages {
     }
 
     public void showWelcomeMessageIfNeeded(Player player) {
-        if (connections.isFloodgatePlayer(player.getUniqueId()) || !config.isWelcomeMessageEnabled()
+        if (connections.isFloodgatePlayer(player.getUniqueId())
+                || !config.isWelcomeMessageEnabled()
                 || !connections.isPingMonitorEnabled(player.getUniqueId())) {
             return;
         }
@@ -37,20 +39,36 @@ public final class PlayerMessages {
             ServerInfo info = route == null ? null : config.getTransferServers().get(route);
             String display = info == null ? "默认入口" : info.getDisplayName();
             String location = connections.getPlayerLocation(player.getUniqueId());
-            Component overview = Component.text("欢迎回来，" + player.getUsername() + " · 当前入口 ", NamedTextColor.WHITE)
-                    .append(Component.text(display, Messages.SUCCESS));
-            if (location != null) {
-                overview = overview.append(Component.text(" · " + location, Messages.MUTED));
+
+            Component routeBadge = Messages.badge(display, Messages.SUCCESS);
+            if (info != null) {
+                routeBadge = routeBadge.hoverEvent(HoverEvent.showText(Messages.tooltip(
+                        Component.text(info.getDisplayName() + " (" + route + ")", Messages.ACCENT),
+                        Component.text(info.getDescription(), Messages.TEXT_SECONDARY),
+                        Component.text("地址: " + info.getHost() + ":" + info.getPort(), Messages.MUTED))));
             }
-            player.sendMessage(Messages.line(overview));
+
+            TextComponent.Builder overview = Component.text()
+                    .append(Component.text("欢迎回来，", Messages.TEXT_SECONDARY))
+                    .append(Component.text(player.getUsername(), Messages.TEXT_PRIMARY))
+                    .append(Component.text(" · 当前入口 ", Messages.MUTED))
+                    .append(routeBadge);
+            if (location != null && !location.isBlank()) {
+                overview.append(Component.text(" · " + location, Messages.MUTED));
+            }
+            player.sendMessage(Messages.line(overview.build()));
+
             Messages.send(player, config.isPingMonitorEnabled()
-                    ? "延迟提醒：开启 · 阈值 " + config.getPingThreshold() + "ms · 国内普通入口采样"
-                    : "全局延迟采样已暂停", Messages.MUTED);
-            player.sendMessage(Messages.line(Messages.action("选择线路", "/st list", "查看你有权限使用的线路")
-                    .append(Component.text("  "))
-                    .append(Messages.action("延迟状态", "/st ping", "查看当前延迟和采样统计"))
-                    .append(Component.text("  "))
-                    .append(Messages.action("关闭提醒", "/st disable", "关闭个人延迟提醒和欢迎提示"))));
+                    ? "延迟守护已开启 · 告警阈值 " + config.getPingThreshold() + "ms · 卡顿时可随时游戏内切线"
+                    : "全局延迟采样已暂停 · 仍可随时使用 /st switch 或 /st list 切换线路",
+                    Messages.MUTED);
+
+            player.sendMessage(Messages.line(
+                    Messages.pill("切换线路", "/st list", "浏览并一键切换可用优化线路", Messages.ACCENT)
+                            .append(Component.text("  "))
+                            .append(Messages.pill("延迟状态", "/st ping", "查看实时延迟与采样统计", Messages.SUCCESS))
+                            .append(Component.text("  "))
+                            .append(Messages.pill("关闭提醒", "/st disable", "关闭个人延迟提醒和欢迎提示", Messages.MUTED))));
         }).delay(450, TimeUnit.MILLISECONDS).schedule();
     }
 }
