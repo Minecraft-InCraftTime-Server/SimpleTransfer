@@ -107,7 +107,7 @@ public final class GeoIPManager {
             rawConnection.setReadTimeout(15000);
             if (rawConnection instanceof HttpURLConnection http) {
                 activeDownloadConnection = http;
-                http.setRequestProperty("User-Agent", "SimpleTransfer/1.7");
+                http.setRequestProperty("User-Agent", "SimpleTransfer/2.0.1");
                 int status = http.getResponseCode();
                 if (status < 200 || status >= 300) {
                     throw new IOException("GeoIP 下载返回异常状态码: HTTP " + status);

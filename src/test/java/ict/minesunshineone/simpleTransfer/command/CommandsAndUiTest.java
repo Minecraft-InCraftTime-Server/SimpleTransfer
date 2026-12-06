@@ -555,7 +555,7 @@ class CommandsAndUiTest {
         assertTrue(welcomeMsgs.stream().anyMatch(c -> hasClickEvent(c, ClickEvent.Action.RUN_COMMAND, "/st list")));
 
         Logger mockLogger = mock(Logger.class);
-        assertDoesNotThrow(() -> StartupBanner.show(mockLogger, "1.7"));
+        assertDoesNotThrow(() -> StartupBanner.show(mockLogger, "2.0.1"));
         assertTrue(mockingDetails(mockLogger).getInvocations().size() >= 10);
     }
 }

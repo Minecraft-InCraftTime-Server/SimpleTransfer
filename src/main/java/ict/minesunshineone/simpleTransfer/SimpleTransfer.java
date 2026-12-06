@@ -22,7 +22,7 @@ import org.slf4j.Logger;
 
 import java.nio.file.Path;
 
-@Plugin(id = "simpletransfer", name = "SimpleTransfer", version = "1.7",
+@Plugin(id = "simpletransfer", name = "SimpleTransfer", version = "2.0.1",
         description = "Smart transfer routing plugin with ping monitoring", authors = { "MineSunshineone" })
 public final class SimpleTransfer {
     private final ProxyServer server;

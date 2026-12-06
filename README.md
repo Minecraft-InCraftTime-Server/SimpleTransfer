@@ -118,7 +118,7 @@ GeoIP（IP 地理位置查询）使用 ip2region 2.7.0 的 IPv4 数据库。IPv6
 
 ### 安装步骤
 
-1. 把 `simpletransfer-1.7.jar` 放入 Velocity 的 `plugins/` 目录。
+1. 把 `simpletransfer-2.0.1.jar` 放入 Velocity 的 `plugins/` 目录。
 2. 启动 Velocity。
 3. 编辑 `plugins/simpletransfer/config.conf`。
 4. 编辑 `plugins/simpletransfer/rules.conf`。
@@ -333,7 +333,7 @@ Velocity 启动时保留像素名称日志。设置 `startup_banner_enabled = fa
 mvn -B -ntp clean verify
 ~~~
 
-产物是 `target/simpletransfer-1.7.jar`。部署此文件，不要部署 `original-` 开头的 JAR。
+产物是 `target/simpletransfer-2.0.1.jar`。部署此文件，不要部署 `original-` 开头的 JAR。
 
 产物包含重定位后的 H2 和 ip2region。Velocity 提供 API、Adventure 和 Configurate。插件不重复打包这些依赖。
 
