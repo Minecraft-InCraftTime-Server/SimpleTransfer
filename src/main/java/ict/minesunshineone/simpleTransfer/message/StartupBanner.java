@@ -4,7 +4,11 @@ import org.slf4j.Logger;
 
 import java.util.Map;
 
+/**
+ * 控制台启动横幅
+ */
 public final class StartupBanner {
+    private static final int BANNER_INNER_WIDTH = 42;
     private static final Map<Character, String[]> FONT = Map.ofEntries(
             Map.entry('S', new String[] {"111", "100", "111", "001", "111"}),
             Map.entry('I', new String[] {"111", "010", "010", "010", "111"}),
@@ -22,24 +26,47 @@ public final class StartupBanner {
     }
 
     public static void show(Logger logger, String version) {
+        if (logger == null) {
+            return;
+        }
+        String safeVersion = (version == null || version.isBlank()) ? "unknown" : version;
+        String border = "─".repeat(BANNER_INNER_WIDTH);
         logger.info(" ");
+        logger.info("  ╭{}╮", border);
+        logger.info("  │{}│", " ".repeat(BANNER_INNER_WIDTH));
         printWord(logger, "SIMPLE");
-        logger.info(" ");
+        logger.info("  │{}│", " ".repeat(BANNER_INNER_WIDTH));
         printWord(logger, "TRANSFER");
+        logger.info("  │{}│", " ".repeat(BANNER_INNER_WIDTH));
+        logger.info("  ├{}┤", border);
+        String subtitle = "SimpleTransfer v" + safeVersion + " · Velocity Routing";
+        logger.info("  │{}│", center(subtitle, BANNER_INNER_WIDTH));
+        logger.info("  ╰{}╯", border);
         logger.info(" ");
-        logger.info(" SimpleTransfer v{} · Smart transfer routing", version);
     }
 
     private static void printWord(Logger logger, String word) {
         for (int rowIndex = 0; rowIndex < 5; rowIndex++) {
             StringBuilder line = new StringBuilder();
-            for (int characterIndex = 0; characterIndex < word.length(); characterIndex++) {
-                if (characterIndex > 0) {
+            for (int charIndex = 0; charIndex < word.length(); charIndex++) {
+                if (charIndex > 0) {
                     line.append(' ');
                 }
-                line.append(FONT.get(word.charAt(characterIndex))[rowIndex].replace('1', '█').replace('0', ' '));
+                String[] glyph = FONT.get(word.charAt(charIndex));
+                if (glyph != null) {
+                    line.append(glyph[rowIndex].replace('1', '█').replace('0', ' '));
+                }
             }
-            logger.info(" {}{}", " ".repeat(Math.max(0, (33 - line.length()) / 2)), line);
+            logger.info("  │{}│", center(line.toString(), BANNER_INNER_WIDTH));
         }
+    }
+
+    private static String center(String text, int width) {
+        if (text.length() >= width) {
+            return text.substring(0, width);
+        }
+        int left = (width - text.length()) / 2;
+        int right = width - text.length() - left;
+        return " ".repeat(left) + text + " ".repeat(right);
     }
 }

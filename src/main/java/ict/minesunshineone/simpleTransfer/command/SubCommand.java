@@ -12,15 +12,17 @@ public interface SubCommand {
 
     /**
      * 执行子命令
+     *
      * @param source 命令来源
-     * @param args 参数（不包含子命令名）
+     * @param args   参数（不包含子命令名）
      */
     void execute(CommandSource source, String[] args);
 
     /**
      * 获取命令补全建议
+     *
      * @param source 命令来源
-     * @param args 当前输入的参数
+     * @param args   当前输入的参数
      * @return 补全建议列表
      */
     default List<String> suggest(CommandSource source, String[] args) {
@@ -29,6 +31,7 @@ public interface SubCommand {
 
     /**
      * 检查是否有权限执行此命令
+     *
      * @param source 命令来源
      * @return 是否有权限
      */
@@ -58,5 +61,12 @@ public interface SubCommand {
      */
     default boolean isAdminOnly() {
         return false;
+    }
+
+    /**
+     * 所需权限节点（null 表示所有玩家可用）
+     */
+    default String getPermissionNode() {
+        return isAdminOnly() ? "simpletransfer.admin" : null;
     }
 }
