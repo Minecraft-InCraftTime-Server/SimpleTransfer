@@ -14,33 +14,43 @@ import ict.minesunshineone.simpleTransfer.command.subcommands.PingSubCommand;
 import ict.minesunshineone.simpleTransfer.command.subcommands.ReloadSubCommand;
 import ict.minesunshineone.simpleTransfer.command.subcommands.RulesSubCommand;
 import ict.minesunshineone.simpleTransfer.command.subcommands.StatusSubCommand;
+import ict.minesunshineone.simpleTransfer.command.subcommands.SwitchSubCommand;
 import ict.minesunshineone.simpleTransfer.config.ConfigManager;
 import ict.minesunshineone.simpleTransfer.connection.PlayerConnectionManager;
 import ict.minesunshineone.simpleTransfer.message.Messages;
+import ict.minesunshineone.simpleTransfer.model.ServerInfo;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.HoverEvent;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
 /**
- * 主命令处理器
- * 负责子命令分发、权限过滤、模糊纠错提示与 Tab 补全
+ * 主命令处理器（/simpletransfer, /st, /transfer）
+ * 负责子命令与别名分发、游戏内直达切线（/transfer <线路>）、权限过滤与 Tab 补全
  */
 public class MainCommand implements SimpleCommand {
 
-    private final Map<String, SubCommand> subCommands = new LinkedHashMap<>();
+    private final ConfigManager configManager;
+    private final Map<String, SubCommand> canonicalSubCommands = new LinkedHashMap<>();
+    private final Map<String, SubCommand> dispatchMap = new LinkedHashMap<>();
     private final SubCommand helpCommand;
+    private final SubCommand switchCommand;
 
     public MainCommand(ConfigManager configManager, CommandRegistry commandRegistry,
                        PlayerConnectionManager connectionManager, ProxyServer server, SimpleTransfer plugin) {
+        this.configManager = configManager;
 
         helpCommand = new HelpSubCommand(configManager, connectionManager);
+        switchCommand = new SwitchSubCommand(configManager, connectionManager);
+
         registerSubCommand(helpCommand);
         registerSubCommand(new ListSubCommand(configManager, connectionManager, server));
+        registerSubCommand(switchCommand);
         registerSubCommand(new PingSubCommand(configManager, connectionManager, server));
         registerSubCommand(new EnableSubCommand(configManager, connectionManager));
         registerSubCommand(new DisableSubCommand(configManager, connectionManager));
@@ -52,7 +62,12 @@ public class MainCommand implements SimpleCommand {
     }
 
     private void registerSubCommand(SubCommand subCommand) {
-        subCommands.put(subCommand.getName().toLowerCase(Locale.ROOT), subCommand);
+        String key = subCommand.getName().toLowerCase(Locale.ROOT);
+        canonicalSubCommands.put(key, subCommand);
+        dispatchMap.put(key, subCommand);
+        for (String alias : subCommand.getAliases()) {
+            dispatchMap.putIfAbsent(alias.toLowerCase(Locale.ROOT), subCommand);
+        }
     }
 
     @Override
@@ -67,7 +82,16 @@ public class MainCommand implements SimpleCommand {
 
         String rawName = args[0];
         String subCommandName = rawName.toLowerCase(Locale.ROOT);
-        SubCommand subCommand = subCommands.get(subCommandName);
+        SubCommand subCommand = dispatchMap.get(subCommandName);
+
+        // 支持直接输入 /transfer <线路> 或 /st <线路> 进行游戏内快速切线
+        if (subCommand == null && args.length == 1) {
+            Map<String, ServerInfo> servers = configManager.getTransferServers();
+            if (servers != null && servers.containsKey(subCommandName)) {
+                switchCommand.execute(source, args);
+                return;
+            }
+        }
 
         if (subCommand == null) {
             sendUnknownSubCommand(source, rawName);
@@ -86,10 +110,7 @@ public class MainCommand implements SimpleCommand {
             return;
         }
 
-        String[] subArgs = new String[args.length - 1];
-        System.arraycopy(args, 1, subArgs, 0, subArgs.length);
-
-        subCommand.execute(source, subArgs);
+        subCommand.execute(source, Arrays.copyOfRange(args, 1, args.length));
     }
 
     @Override
@@ -99,27 +120,17 @@ public class MainCommand implements SimpleCommand {
 
         if (args.length <= 1) {
             String input = args.length == 1 ? args[0].toLowerCase(Locale.ROOT) : "";
-            List<String> suggestions = new ArrayList<>();
-            for (SubCommand subCommand : subCommands.values()) {
-                if (!subCommand.hasPermission(source)) {
-                    continue;
-                }
-                String name = subCommand.getName();
-                if (name.toLowerCase(Locale.ROOT).startsWith(input)) {
-                    suggestions.add(name);
-                }
-            }
-            suggestions.sort(String.CASE_INSENSITIVE_ORDER);
-            return suggestions;
+            return canonicalSubCommands.values().stream()
+                    .filter(cmd -> cmd.hasPermission(source))
+                    .map(SubCommand::getName)
+                    .filter(name -> name.toLowerCase(Locale.ROOT).startsWith(input))
+                    .sorted(String.CASE_INSENSITIVE_ORDER)
+                    .toList();
         }
 
-        String subCommandName = args[0].toLowerCase(Locale.ROOT);
-        SubCommand subCommand = subCommands.get(subCommandName);
-
+        SubCommand subCommand = dispatchMap.get(args[0].toLowerCase(Locale.ROOT));
         if (subCommand != null && subCommand.hasPermission(source)) {
-            String[] subArgs = new String[args.length - 1];
-            System.arraycopy(args, 1, subArgs, 0, subArgs.length);
-            return subCommand.suggest(source, subArgs);
+            return subCommand.suggest(source, Arrays.copyOfRange(args, 1, args.length));
         }
 
         return List.of();
@@ -138,23 +149,10 @@ public class MainCommand implements SimpleCommand {
 
         if (closest != null) {
             String cmd = "/st " + closest.getName();
-            if (Messages.isInteractive(source)) {
-                actions.add(Messages.pill("执行 " + cmd, cmd,
-                        Messages.tooltip(
-                                Component.text("您是不是想输入 " + cmd + "？", Messages.TEXT_PRIMARY),
-                                Component.text(closest.getDescription(), Messages.TEXT_SECONDARY)),
-                        Messages.WARNING));
-            }
+            actions.add(Messages.pill("执行 " + cmd, cmd, closest.getDescription(), Messages.WARNING));
             consoleHint.append("您是不是想输入 ").append(cmd).append(" ?  |  ");
         }
-
-        if (Messages.isInteractive(source)) {
-            actions.add(Messages.pill("查看帮助", "/st help",
-                    Messages.tooltip(
-                            Component.text("打开 SimpleTransfer 命令面板", Messages.TEXT_PRIMARY),
-                            Component.text("点击执行 /st help", Messages.ACCENT)),
-                    Messages.ACCENT));
-        }
+        actions.add(Messages.pill("查看帮助", "/st help", "打开 SimpleTransfer 命令面板", Messages.ACCENT));
         consoleHint.append("输入 /st help 查看所有可用命令");
         Messages.sendActionBar(source, actions, consoleHint.toString());
     }
@@ -163,7 +161,7 @@ public class MainCommand implements SimpleCommand {
         String normalized = input.toLowerCase(Locale.ROOT);
         SubCommand best = null;
         int bestScore = Integer.MAX_VALUE;
-        for (SubCommand candidate : subCommands.values()) {
+        for (SubCommand candidate : canonicalSubCommands.values()) {
             if (!candidate.hasPermission(source)) {
                 continue;
             }

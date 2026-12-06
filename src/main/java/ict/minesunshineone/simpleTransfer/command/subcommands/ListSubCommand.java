@@ -21,8 +21,8 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * 列表子命令
- * 保持配置顺序显示所有有权限访问的服务器线路，支持一键点击切换与悬浮详情
+ * 线路列表子命令
+ * 保留配置顺序显示所有有权限访问的线路，支持在游戏内点击任意线路一键切换
  */
 public class ListSubCommand extends AbstractSubCommand {
 
@@ -51,24 +51,15 @@ public class ListSubCommand extends AbstractSubCommand {
     public void execute(CommandSource source, String[] args) {
         boolean admin = isAdmin(source);
         boolean interactive = isInteractive(source);
-        Map<String, ServerInfo> allServers = configManager.getTransferServers();
-        if (allServers == null) {
-            allServers = Map.of();
-        }
+        Map<String, ServerInfo> allServers = getServers();
 
-        // 使用 LinkedHashMap 严格保留 config.conf 中的定义顺序
+        // 使用 LinkedHashMap 严格保留 config.conf 中的顺序
         Map<String, ServerInfo> visibleServers = new LinkedHashMap<>();
-        for (Map.Entry<String, ServerInfo> entry : allServers.entrySet()) {
-            ServerInfo info = entry.getValue();
-            if (info == null) {
-                continue;
+        allServers.forEach((key, info) -> {
+            if (canUseRoute(source, info)) {
+                visibleServers.put(key, info);
             }
-            if (source instanceof Player player && info.requiresPermission()
-                    && !player.hasPermission(info.getPermission())) {
-                continue;
-            }
-            visibleServers.put(entry.getKey(), info);
-        }
+        });
 
         sendEmpty(source);
         sendHeader(source, "可用优化线路", "共 " + visibleServers.size() + " 条");
@@ -86,10 +77,7 @@ public class ListSubCommand extends AbstractSubCommand {
 
         String currentRoute = null;
         if (source instanceof Player player) {
-            currentRoute = connectionManager.getCurrentRoute(player.getUniqueId());
-            if (currentRoute == null) {
-                currentRoute = connectionManager.findConnectedRoute(player);
-            }
+            currentRoute = resolveCurrentRoute(player);
             long ping = player.getPing();
             ServerInfo currentInfo = currentRoute != null ? allServers.get(currentRoute) : null;
             String currentDisplay = currentInfo != null ? currentInfo.getDisplayName() : "默认入口";
@@ -111,48 +99,29 @@ public class ListSubCommand extends AbstractSubCommand {
         for (Map.Entry<String, ServerInfo> entry : visibleServers.entrySet()) {
             String route = entry.getKey();
             ServerInfo info = entry.getValue();
-            boolean isCurrent = route.equals(currentRoute);
-            boolean isFallback = route.equals(fallbackRoute);
-            int routePlayers = countPlayersOnRoute(server, route);
-            showServerEntry(source, route, info, isCurrent, isFallback, routePlayers, admin, interactive);
+            showServerEntry(source, route, info, route.equals(currentRoute),
+                    route.equals(fallbackRoute), countPlayersOnRoute(server, route), admin, interactive);
         }
 
         sendDivider(source);
 
         List<Component> actions = new ArrayList<>();
-        actions.add(Messages.pill("刷新列表", "/st list",
-                Messages.tooltip(
-                        Component.text("重新拉取线路列表与当前状态", Messages.TEXT_PRIMARY),
-                        Component.text("点击执行 /st list", Messages.ACCENT)),
-                Messages.ACCENT));
-        actions.add(Messages.pill("延迟状态", "/st ping",
-                Messages.tooltip(
-                        Component.text("查看实时延迟与采样统计", Messages.TEXT_PRIMARY),
-                        Component.text("点击执行 /st ping", Messages.ACCENT)),
-                Messages.SUCCESS));
+        actions.add(Messages.pill("刷新列表", "/st list", "重新拉取线路列表与当前状态", Messages.ACCENT));
+        actions.add(Messages.pill("延迟状态", "/st ping", "查看实时延迟与采样统计", Messages.SUCCESS));
         if (admin) {
-            actions.add(Messages.pill("插件总览", "/st status",
-                    Messages.tooltip(
-                            Component.text("查看插件运行状态仪表盘", Messages.TEXT_PRIMARY),
-                            Component.text("点击执行 /st status", Messages.ACCENT)),
-                    Messages.INFO));
-            actions.add(Messages.pill("路由规则", "/st rules",
-                    Messages.tooltip(
-                            Component.text("查看路由规则列表", Messages.TEXT_PRIMARY),
-                            Component.text("点击执行 /st rules", Messages.ACCENT)),
-                    Messages.WARNING));
+            actions.add(Messages.pill("插件总览", "/st status", "查看插件运行状态仪表盘", Messages.INFO));
+            actions.add(Messages.pill("路由规则", "/st rules", "查看路由规则列表", Messages.WARNING));
         }
 
         Messages.sendActionBar(source, actions,
                 admin ? "手动转移玩家: /st transfer <玩家> <线路> · 诊断: /st check <玩家>"
-                        : "直接输入 /<线路名> 即可切换到对应优化线路");
+                        : "使用 /st switch <线路> 或 /<线路> 可直接切换");
         sendEmpty(source);
     }
 
     private void showServerEntry(CommandSource source, String route, ServerInfo info,
                                  boolean isCurrent, boolean isFallback,
                                  int playerCount, boolean admin, boolean interactive) {
-        String code = route.toUpperCase(Locale.ROOT);
         String displayName = info.getDisplayName() != null ? info.getDisplayName() : route;
         String description = info.getDescription() != null ? info.getDescription() : "";
 
@@ -165,7 +134,6 @@ public class ListSubCommand extends AbstractSubCommand {
         if (!description.isBlank() && !description.equals(displayName)) {
             row.append(Component.text(" · " + description, Messages.TEXT_SECONDARY));
         }
-
         if (isCurrent) {
             row.append(Component.text(" ")).append(Messages.badge("当前", Messages.SUCCESS));
         }
@@ -179,7 +147,6 @@ public class ListSubCommand extends AbstractSubCommand {
             row.append(Component.text(" " + playerCount + "人", Messages.MUTED));
         }
 
-        // 控制台无悬浮能力：直接内联显示地址和权限节点
         if (!interactive) {
             row.append(Component.text("  (" + info.getHost() + ":" + info.getPort() + ")", Messages.MUTED));
             if (info.requiresPermission()) {
@@ -190,11 +157,13 @@ public class ListSubCommand extends AbstractSubCommand {
         }
 
         List<Component> hoverLines = new ArrayList<>();
-        hoverLines.add(Component.text(displayName + " [" + code + "]", Messages.ACCENT, TextDecoration.BOLD));
+        hoverLines.add(Component.text(displayName + " [" + route.toUpperCase(Locale.ROOT) + "]",
+                Messages.ACCENT, TextDecoration.BOLD));
         if (!description.isBlank()) {
             hoverLines.add(Component.text(description, Messages.TEXT_SECONDARY));
         }
-        hoverLines.add(Component.text("命令: ", Messages.MUTED).append(Component.text("/" + route, Messages.INFO)));
+        hoverLines.add(Component.text("命令: ", Messages.MUTED)
+                .append(Component.text("/st switch " + route + "  (或 /" + route + ")", Messages.INFO)));
         if (admin) {
             hoverLines.add(Component.text("地址: ", Messages.MUTED)
                     .append(Component.text(info.getHost() + ":" + info.getPort(), Messages.TEXT_PRIMARY)));
@@ -211,18 +180,16 @@ public class ListSubCommand extends AbstractSubCommand {
         }
         hoverLines.add(isCurrent
                 ? Component.text("✓ 您当前已连接此线路", Messages.SUCCESS)
-                : Component.text("▸ 点击立即切换到此线路", Messages.ACCENT));
-
-        Component hover = Messages.tooltip(hoverLines);
+                : Component.text("▸ 点击立即在游戏内切换到此线路", Messages.ACCENT));
 
         if (!isCurrent) {
-            row.append(Component.text("  "))
-                    .append(Messages.badge("切换", Messages.ACCENT));
+            row.append(Component.text("  ")).append(Messages.badge("切换", Messages.ACCENT));
         }
 
-        Component line = row.build().hoverEvent(HoverEvent.showText(hover));
+        // 通过 /st switch <route> 执行切换，即使顶级 /<route> 被其他插件占用仍可稳定切换
+        Component line = row.build().hoverEvent(HoverEvent.showText(Messages.tooltip(hoverLines)));
         if (!isCurrent) {
-            line = line.clickEvent(ClickEvent.runCommand("/" + route));
+            line = line.clickEvent(ClickEvent.runCommand("/st switch " + route));
         }
         source.sendMessage(line);
     }

@@ -6,7 +6,6 @@ import ict.minesunshineone.simpleTransfer.command.AbstractSubCommand;
 import ict.minesunshineone.simpleTransfer.config.ConfigManager;
 import ict.minesunshineone.simpleTransfer.connection.PlayerConnectionManager;
 import ict.minesunshineone.simpleTransfer.message.Messages;
-import net.kyori.adventure.text.Component;
 
 import java.util.List;
 
@@ -54,22 +53,9 @@ public class EnableSubCommand extends AbstractSubCommand {
         }
 
         Messages.sendActionBar(source, List.of(
-                Messages.pill("查看延迟", "/st ping",
-                        Messages.tooltip(
-                                Component.text("查看当前实时延迟与统计", Messages.TEXT_PRIMARY),
-                                Component.text("点击执行 /st ping", Messages.ACCENT)),
-                        Messages.ACCENT),
-                Messages.pill("可用线路", "/st list",
-                        Messages.tooltip(
-                                Component.text("浏览并切换优化线路", Messages.TEXT_PRIMARY),
-                                Component.text("点击执行 /st list", Messages.ACCENT)),
-                        Messages.SUCCESS),
-                Messages.pill("关闭提醒", "/st disable",
-                        Messages.tooltip(
-                                Component.text("关闭个人延迟警告与欢迎提示", Messages.TEXT_PRIMARY),
-                                Component.text("点击执行 /st disable", Messages.MUTED)),
-                        Messages.MUTED)),
-                null);
+                Messages.pill("查看延迟", "/st ping", "查看当前实时延迟与统计", Messages.ACCENT),
+                Messages.pill("可用线路", "/st list", "浏览并切换优化线路", Messages.SUCCESS),
+                Messages.pill("关闭提醒", "/st disable", "关闭个人延迟警告与欢迎提示", Messages.MUTED)), null);
         sendEmpty(source);
     }
 }

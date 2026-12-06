@@ -10,7 +10,7 @@ import ict.minesunshineone.simpleTransfer.message.Messages;
 import ict.minesunshineone.simpleTransfer.model.ServerInfo;
 import net.kyori.adventure.text.Component;
 
-import java.util.List;
+import java.util.Map;
 
 /**
  * 线路快捷传送命令（/<route>）
@@ -37,65 +37,13 @@ public final class TransferCommand implements SimpleCommand {
         }
 
         TransferService.Result result = connections.transfer(player, routeName, false);
-        if (result == TransferService.Result.SUBMITTED) {
-            return;
-        }
-
-        if (result == TransferService.Result.ALREADY_CONNECTED) {
-            player.sendMessage(Messages.infoLine(Messages.transferResult(result)));
-            Messages.sendActionBar(player, List.of(
-                    Messages.pill("切换其他线路", "/st list",
-                            Messages.tooltip(
-                                    Component.text("浏览其他可用线路", Messages.TEXT_PRIMARY),
-                                    Component.text("点击执行 /st list", Messages.ACCENT)),
-                            Messages.ACCENT),
-                    Messages.pill("查看延迟", "/st ping",
-                            Messages.tooltip(
-                                    Component.text("查看当前线路实时延迟与统计", Messages.TEXT_PRIMARY),
-                                    Component.text("点击执行 /st ping", Messages.ACCENT)),
-                            Messages.SUCCESS)), null);
-            return;
-        }
-
-        if (result == TransferService.Result.BUSY || result == TransferService.Result.FAILED) {
-            player.sendMessage(Messages.warnLine(Messages.transferResult(result)));
-            Messages.sendActionBar(player, List.of(
-                    Messages.pill("重试切换", "/" + routeName,
-                            Messages.tooltip(
-                                    Component.text("重新尝试切换到 /" + routeName, Messages.TEXT_PRIMARY),
-                                    Component.text("点击执行 /" + routeName, Messages.WARNING)),
-                            Messages.WARNING),
-                    Messages.pill("可用线路", "/st list",
-                            Messages.tooltip(
-                                    Component.text("查看其他可用线路", Messages.TEXT_PRIMARY),
-                                    Component.text("点击执行 /st list", Messages.ACCENT)),
-                            Messages.ACCENT)), null);
-            return;
-        }
-
-        player.sendMessage(Messages.errorLine(Messages.transferResult(result)));
-        if (result == TransferService.Result.DENIED || result == TransferService.Result.UNAVAILABLE) {
-            Messages.sendActionBar(player, List.of(
-                    Messages.pill("查看可用线路", "/st list",
-                            Messages.tooltip(
-                                    Component.text("重新选择有权限的可用线路", Messages.TEXT_PRIMARY),
-                                    Component.text("点击执行 /st list", Messages.ACCENT)),
-                            Messages.ACCENT)), null);
-        }
-    }
-
-    @Override
-    public List<String> suggest(Invocation invocation) {
-        return List.of();
+        Messages.sendPlayerSwitchFeedback(player, routeName, result);
     }
 
     @Override
     public boolean hasPermission(Invocation invocation) {
-        if (routeName == null) {
-            return false;
-        }
-        var servers = config.getTransferServers();
-        ServerInfo route = servers != null ? servers.get(routeName) : null;
+        Map<String, ServerInfo> servers = config.getTransferServers();
+        ServerInfo route = (routeName != null && servers != null) ? servers.get(routeName) : null;
         return route != null && (!route.requiresPermission() || invocation.source().hasPermission(route.getPermission()));
     }
 }

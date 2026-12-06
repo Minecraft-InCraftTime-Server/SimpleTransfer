@@ -21,7 +21,7 @@ import java.util.Map;
 
 /**
  * 路由规则列表子命令（管理员专用）
- * 按优先级顺序展示规则状态、匹配条件、目标线路/拦截/跳过动作，支持过滤与分页
+ * 按优先级顺序展示规则状态、条件与动作，支持过滤与分页
  */
 public class RulesSubCommand extends AbstractSubCommand {
 
@@ -54,13 +54,9 @@ public class RulesSubCommand extends AbstractSubCommand {
 
     @Override
     public List<String> suggest(CommandSource source, String[] args) {
-        if (!isAdmin(source)) {
-            return List.of();
-        }
-        if (args.length <= 1) {
-            return suggestOptions(List.of("all", "enabled", "disabled"), args.length == 1 ? args[0] : "");
-        }
-        return List.of();
+        return (args.length <= 1 && isAdmin(source))
+                ? suggestOptions(List.of("all", "enabled", "disabled"), args.length == 1 ? args[0] : "")
+                : List.of();
     }
 
     @Override
@@ -76,7 +72,6 @@ public class RulesSubCommand extends AbstractSubCommand {
 
         String filter = "all";
         int requestedPage = -1;
-
         for (String arg : args) {
             String lower = arg.toLowerCase(Locale.ROOT);
             if ("all".equals(lower) || "enabled".equals(lower) || "disabled".equals(lower)) {
@@ -91,30 +86,22 @@ public class RulesSubCommand extends AbstractSubCommand {
             }
         }
 
-        List<TransferRule> allRules = configManager.getTransferRules();
-        if (allRules == null) {
-            allRules = List.of();
-        }
+        List<TransferRule> allRules = getRules();
         long enabledTotal = allRules.stream().filter(TransferRule::isEnabled).count();
 
-        // 保留原始优先级序号（1-based）
         List<IndexedRule> matched = new ArrayList<>();
         for (int i = 0; i < allRules.size(); i++) {
             TransferRule rule = allRules.get(i);
-            if ("enabled".equals(filter) && !rule.isEnabled()) {
-                continue;
-            }
-            if ("disabled".equals(filter) && rule.isEnabled()) {
+            if (("enabled".equals(filter) && !rule.isEnabled())
+                    || ("disabled".equals(filter) && rule.isEnabled())) {
                 continue;
             }
             matched.add(new IndexedRule(i + 1, rule));
         }
 
-        String subtitle = "启用 " + enabledTotal + "/" + allRules.size() + " 条";
         sendEmpty(source);
-        sendHeader(source, "路由规则", subtitle);
+        sendHeader(source, "路由规则", "启用 " + enabledTotal + "/" + allRules.size() + " 条");
 
-        // 全局规则引擎开关状态
         TextComponent.Builder engineBar = Component.text()
                 .append(Component.text(" ▸ ", Messages.ACCENT))
                 .append(Component.text("规则引擎 ", Messages.MUTED))
@@ -131,7 +118,6 @@ public class RulesSubCommand extends AbstractSubCommand {
             sendEmpty(source);
             return;
         }
-
         if (matched.isEmpty()) {
             sendInfo(source, "当前筛选条件下没有匹配的规则");
             sendFooter(source, filter, 1, 1);
@@ -145,12 +131,8 @@ public class RulesSubCommand extends AbstractSubCommand {
         int start = paginate ? (page - 1) * PAGE_SIZE : 0;
         int end = paginate ? Math.min(start + PAGE_SIZE, matched.size()) : matched.size();
 
-        Map<String, ServerInfo> servers = configManager.getTransferServers();
-        if (servers == null) {
-            servers = Map.of();
-        }
+        Map<String, ServerInfo> servers = getServers();
         boolean interactive = isInteractive(source);
-
         for (int i = start; i < end; i++) {
             IndexedRule item = matched.get(i);
             renderRuleRow(source, item.priority(), item.rule(), servers, interactive);
@@ -167,29 +149,24 @@ public class RulesSubCommand extends AbstractSubCommand {
         Map<String, Object> actionMap = rule.getAction();
         Map<String, Object> conditions = rule.getConditions();
 
-        Component actionBadge = buildActionBadge(rule, actionMap, servers);
-
-        TextComponent.Builder headerRow = Component.text()
+        Component rowComponent = Component.text()
                 .append(Component.text(String.format("  #%02d ", priority), Messages.MUTED))
                 .append(Component.text(enabled ? "● " : "○ ", enabled ? Messages.SUCCESS : Messages.CHROME))
                 .append(Component.text(name, enabled ? Messages.TEXT_PRIMARY : Messages.MUTED,
                         enabled ? TextDecoration.BOLD : TextDecoration.STRIKETHROUGH))
                 .append(Component.text("  → ", Messages.CHROME))
-                .append(actionBadge);
+                .append(buildActionBadge(rule, actionMap, servers))
+                .build();
 
-        Component rowComponent = headerRow.build();
         if (interactive) {
-            Component hover = buildRuleTooltip(priority, rule, servers);
             rowComponent = rowComponent
-                    .hoverEvent(HoverEvent.showText(hover))
+                    .hoverEvent(HoverEvent.showText(buildRuleTooltip(priority, rule, servers)))
                     .clickEvent(ClickEvent.suggestCommand("/st check "));
         }
         source.sendMessage(rowComponent);
 
-        // 紧凑条件摘要行
         if (conditions != null && !conditions.isEmpty()) {
-            TextComponent.Builder condRow = Component.text()
-                    .append(Component.text("      条件: ", Messages.MUTED));
+            TextComponent.Builder condRow = Component.text().append(Component.text("      条件: ", Messages.MUTED));
             boolean first = true;
             for (Map.Entry<String, Object> entry : conditions.entrySet()) {
                 if (!first) {
@@ -203,7 +180,6 @@ public class RulesSubCommand extends AbstractSubCommand {
             source.sendMessage(condRow.build());
         }
 
-        // 控制台非交互模式下，如果是 reject 规则把完整原因展示出来
         if (!interactive && actionMap != null && actionMap.containsKey("reject")) {
             source.sendMessage(Component.text("      拒绝理由: ", Messages.MUTED)
                     .append(Component.text(String.valueOf(rule.getRejectReason()), Messages.DANGER)));
@@ -218,20 +194,14 @@ public class RulesSubCommand extends AbstractSubCommand {
             Object rawTarget = actionMap.get("transfer");
             String targetRoute = rawTarget != null ? String.valueOf(rawTarget) : null;
             ServerInfo info = targetRoute != null ? servers.get(targetRoute) : null;
-            if (info != null) {
-                return Component.text()
-                        .append(Messages.badge("转移 " + info.getDisplayName() + " /" + targetRoute, Messages.SUCCESS))
-                        .build();
-            }
-            return Messages.badge("转移 /" + (targetRoute != null ? targetRoute : "?") + " (缺失)", Messages.DANGER);
+            return info != null
+                    ? Messages.badge("转移 " + info.getDisplayName() + " /" + targetRoute, Messages.SUCCESS)
+                    : Messages.badge("转移 /" + (targetRoute != null ? targetRoute : "?") + " (缺失)", Messages.DANGER);
         }
         if (actionMap.containsKey("reject")) {
             String reason = rule.getRejectReason();
-            String preview = reason == null ? "拒绝连接" : truncate(stripLegacyColors(reason), 18);
-            return Component.text()
-                    .append(Messages.badge("拦截", Messages.DANGER))
-                    .append(Component.text(" " + preview, Messages.TEXT_SECONDARY))
-                    .build();
+            String preview = reason == null ? "拒绝连接" : truncate(reason.replaceAll("§[0-9a-fA-Fk-oK-OrR]", ""), 18);
+            return Messages.badge("拦截", Messages.DANGER).append(Component.text(" " + preview, Messages.TEXT_SECONDARY));
         }
         if (actionMap.containsKey("skip")) {
             return Messages.badge("跳过自动转移", Messages.WARNING);
@@ -247,18 +217,18 @@ public class RulesSubCommand extends AbstractSubCommand {
 
         Map<String, Object> conditions = rule.getConditions();
         if (conditions != null && !conditions.isEmpty()) {
-            lines.add(Component.text("匹配条件 (全部满足 AND):", Messages.MUTED));
-            for (Map.Entry<String, Object> entry : conditions.entrySet()) {
-                lines.add(Component.text("  • " + translateConditionKey(entry.getKey()) + ": ", Messages.TEXT_SECONDARY)
-                        .append(formatConditionValue(entry.getKey(), entry.getValue(), true)));
-            }
+            lines.add(Component.text("匹配条件 (AND):", Messages.MUTED));
+            conditions.forEach((k, v) -> lines.add(
+                    Component.text("  • " + translateConditionKey(k) + ": ", Messages.TEXT_SECONDARY)
+                            .append(formatConditionValue(k, v, true))));
         } else {
             lines.add(Component.text("匹配条件: 无限制（匹配所有玩家）", Messages.MUTED));
         }
 
         Map<String, Object> actionMap = rule.getAction();
         if (actionMap != null && actionMap.containsKey("transfer")) {
-            String target = String.valueOf(actionMap.get("transfer"));
+            Object rawTarget = actionMap.get("transfer");
+            String target = rawTarget != null ? String.valueOf(rawTarget) : null;
             ServerInfo info = target != null ? servers.get(target) : null;
             if (info != null) {
                 lines.add(Component.text("执行动作: ", Messages.MUTED)
@@ -306,32 +276,20 @@ public class RulesSubCommand extends AbstractSubCommand {
         if (totalPages > 1) {
             if (page > 1) {
                 actions.add(Messages.pill("« 上一页", "/st rules " + filter + " " + (page - 1),
-                        Messages.tooltip(Component.text("切换到第 " + (page - 1) + " 页", Messages.TEXT_PRIMARY)),
-                        Messages.ACCENT));
+                        "切换到第 " + (page - 1) + " 页", Messages.ACCENT));
             }
             actions.add(Component.text("第 " + page + "/" + totalPages + " 页", Messages.MUTED));
             if (page < totalPages) {
                 actions.add(Messages.pill("下一页 »", "/st rules " + filter + " " + (page + 1),
-                        Messages.tooltip(Component.text("切换到第 " + (page + 1) + " 页", Messages.TEXT_PRIMARY)),
-                        Messages.ACCENT));
+                        "切换到第 " + (page + 1) + " 页", Messages.ACCENT));
             }
         }
 
-        if ("enabled".equals(filter)) {
-            actions.add(Messages.pill("显示全部", "/st rules all",
-                    Messages.tooltip(Component.text("显示全部启用与禁用的规则", Messages.TEXT_PRIMARY)),
-                    Messages.INFO));
-        } else {
-            actions.add(Messages.pill("仅看启用", "/st rules enabled",
-                    Messages.tooltip(Component.text("仅筛选已启用的路由规则", Messages.TEXT_PRIMARY)),
-                    Messages.SUCCESS));
-        }
-        actions.add(Messages.pill("重载规则", "/st reload rules",
-                Messages.tooltip(Component.text("热重载 rules.conf 规则文件", Messages.TEXT_PRIMARY)),
-                Messages.WARNING));
-        actions.add(Messages.suggestPill("路由诊断", "/st check ",
-                Messages.tooltip(Component.text("测试在线玩家的规则匹配结果", Messages.TEXT_PRIMARY)),
-                Messages.ACCENT));
+        actions.add("enabled".equals(filter)
+                ? Messages.pill("显示全部", "/st rules all", "显示全部启用与禁用的规则", Messages.INFO)
+                : Messages.pill("仅看启用", "/st rules enabled", "仅筛选已启用的路由规则", Messages.SUCCESS));
+        actions.add(Messages.pill("重载规则", "/st reload rules", "热重载 rules.conf 规则文件", Messages.WARNING));
+        actions.add(Messages.suggestPill("路由诊断", "/st check ", "测试在线玩家的规则匹配结果", Messages.ACCENT));
 
         String consoleHint = (totalPages > 1 ? "第 " + page + "/" + totalPages + " 页 (/st rules " + filter + " <页码>) · " : "")
                 + "热重载规则: /st reload rules · 诊断: /st check <玩家>";
@@ -339,9 +297,6 @@ public class RulesSubCommand extends AbstractSubCommand {
     }
 
     private static String translateConditionKey(String key) {
-        if (key == null) {
-            return "未知";
-        }
         return switch (key) {
             case "country" -> "国家/地区";
             case "province" -> "省份/地区";
@@ -363,14 +318,7 @@ public class RulesSubCommand extends AbstractSubCommand {
     }
 
     private static String truncate(String text, int maxLen) {
-        if (text == null || text.length() <= maxLen) {
-            return text == null ? "" : text;
-        }
-        return text.substring(0, maxLen - 1) + "…";
-    }
-
-    private static String stripLegacyColors(String text) {
-        return text.replaceAll("§[0-9a-fA-Fk-oK-OrR]", "");
+        return text.length() <= maxLen ? text : text.substring(0, maxLen - 1) + "…";
     }
 
     private record IndexedRule(int priority, TransferRule rule) {

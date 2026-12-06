@@ -8,7 +8,7 @@ import java.util.Map;
  * 控制台启动横幅
  */
 public final class StartupBanner {
-    private static final int BANNER_INNER_WIDTH = 42;
+    private static final int INNER_WIDTH = 42;
     private static final Map<Character, String[]> FONT = Map.ofEntries(
             Map.entry('S', new String[] {"111", "100", "111", "001", "111"}),
             Map.entry('I', new String[] {"111", "010", "010", "010", "111"}),
@@ -26,47 +26,40 @@ public final class StartupBanner {
     }
 
     public static void show(Logger logger, String version) {
-        if (logger == null) {
-            return;
-        }
         String safeVersion = (version == null || version.isBlank()) ? "unknown" : version;
-        String border = "─".repeat(BANNER_INNER_WIDTH);
+        String border = "─".repeat(INNER_WIDTH);
+        String blank = " ".repeat(INNER_WIDTH);
         logger.info(" ");
         logger.info("  ╭{}╮", border);
-        logger.info("  │{}│", " ".repeat(BANNER_INNER_WIDTH));
+        logger.info("  │{}│", blank);
         printWord(logger, "SIMPLE");
-        logger.info("  │{}│", " ".repeat(BANNER_INNER_WIDTH));
+        logger.info("  │{}│", blank);
         printWord(logger, "TRANSFER");
-        logger.info("  │{}│", " ".repeat(BANNER_INNER_WIDTH));
+        logger.info("  │{}│", blank);
         logger.info("  ├{}┤", border);
-        String subtitle = "SimpleTransfer v" + safeVersion + " · Velocity Routing";
-        logger.info("  │{}│", center(subtitle, BANNER_INNER_WIDTH));
+        logger.info("  │{}│", center("SimpleTransfer v" + safeVersion + " · Velocity Routing"));
         logger.info("  ╰{}╯", border);
         logger.info(" ");
     }
 
     private static void printWord(Logger logger, String word) {
-        for (int rowIndex = 0; rowIndex < 5; rowIndex++) {
+        for (int row = 0; row < 5; row++) {
             StringBuilder line = new StringBuilder();
-            for (int charIndex = 0; charIndex < word.length(); charIndex++) {
-                if (charIndex > 0) {
+            for (int i = 0; i < word.length(); i++) {
+                if (i > 0) {
                     line.append(' ');
                 }
-                String[] glyph = FONT.get(word.charAt(charIndex));
-                if (glyph != null) {
-                    line.append(glyph[rowIndex].replace('1', '█').replace('0', ' '));
-                }
+                line.append(FONT.get(word.charAt(i))[row].replace('1', '█').replace('0', ' '));
             }
-            logger.info("  │{}│", center(line.toString(), BANNER_INNER_WIDTH));
+            logger.info("  │{}│", center(line.toString()));
         }
     }
 
-    private static String center(String text, int width) {
-        if (text.length() >= width) {
-            return text.substring(0, width);
+    private static String center(String text) {
+        if (text.length() >= INNER_WIDTH) {
+            return text.substring(0, INNER_WIDTH);
         }
-        int left = (width - text.length()) / 2;
-        int right = width - text.length() - left;
-        return " ".repeat(left) + text + " ".repeat(right);
+        int left = (INNER_WIDTH - text.length()) / 2;
+        return " ".repeat(left) + text + " ".repeat(INNER_WIDTH - text.length() - left);
     }
 }

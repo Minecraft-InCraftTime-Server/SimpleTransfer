@@ -46,26 +46,13 @@ public class DisableSubCommand extends AbstractSubCommand {
             source.sendMessage(Messages.line(
                     Component.text("○ ", Messages.WARNING)
                             .append(Component.text("已关闭个人延迟监控与登录欢迎提示", Messages.TEXT_PRIMARY))));
-            sendKeyValue(source, "说明", "您不会再收到高延迟警告，但仍可随时手动切换线路", Messages.MUTED);
+            sendKeyValue(source, "说明", "您不会再收到高延迟警告，但仍可随时使用 /st switch 或 /st list 切换线路", Messages.MUTED);
         }
 
         Messages.sendActionBar(source, List.of(
-                Messages.pill("可用线路", "/st list",
-                        Messages.tooltip(
-                                Component.text("浏览并手动切换优化线路", Messages.TEXT_PRIMARY),
-                                Component.text("点击执行 /st list", Messages.ACCENT)),
-                        Messages.ACCENT),
-                Messages.pill("查看延迟", "/st ping",
-                        Messages.tooltip(
-                                Component.text("手动查看当前实时延迟", Messages.TEXT_PRIMARY),
-                                Component.text("点击执行 /st ping", Messages.ACCENT)),
-                        Messages.INFO),
-                Messages.pill("重新开启", "/st enable",
-                        Messages.tooltip(
-                                Component.text("重新开启个人延迟监控与欢迎提示", Messages.TEXT_PRIMARY),
-                                Component.text("点击执行 /st enable", Messages.SUCCESS)),
-                        Messages.SUCCESS)),
-                null);
+                Messages.pill("可用线路", "/st list", "浏览并手动切换优化线路", Messages.ACCENT),
+                Messages.pill("查看延迟", "/st ping", "手动查看当前实时延迟", Messages.INFO),
+                Messages.pill("重新开启", "/st enable", "重新开启个人延迟监控与欢迎提示", Messages.SUCCESS)), null);
         sendEmpty(source);
     }
 }

@@ -17,8 +17,6 @@ import net.kyori.adventure.text.TextComponent;
 import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.event.HoverEvent;
 
-import java.net.InetSocketAddress;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -28,16 +26,15 @@ import java.util.UUID;
 
 /**
  * 状态查看子命令（管理员专用）
- * - /st status          -> 插件运行总览仪表盘
- * - /st status <玩家>   -> 指定玩家的详细连接与线路状态
+ * - /st status        -> 插件运行总览仪表盘
+ * - /st status <玩家> -> 指定玩家的详细连接与线路状态
  */
 public class StatusSubCommand extends AbstractSubCommand {
 
     private final ProxyServer server;
     private final SimpleTransfer plugin;
 
-    public StatusSubCommand(ConfigManager configManager, PlayerConnectionManager connectionManager,
-                            ProxyServer server) {
+    public StatusSubCommand(ConfigManager configManager, PlayerConnectionManager connectionManager, ProxyServer server) {
         this(configManager, connectionManager, server, null);
     }
 
@@ -70,10 +67,9 @@ public class StatusSubCommand extends AbstractSubCommand {
 
     @Override
     public List<String> suggest(CommandSource source, String[] args) {
-        if (args.length <= 1 && isAdmin(source)) {
-            return suggestPlayers(server, args.length == 1 ? args[0] : "");
-        }
-        return List.of();
+        return (args.length <= 1 && isAdmin(source))
+                ? suggestPlayers(server, args.length == 1 ? args[0] : "")
+                : List.of();
     }
 
     @Override
@@ -82,30 +78,23 @@ public class StatusSubCommand extends AbstractSubCommand {
             sendNoPermission(source);
             return;
         }
-
         if (args.length > 1) {
             Messages.sendUsageError(source, "参数过多", getUsage(), "/st status ");
             return;
         }
-
         if (args.length == 0) {
             renderPluginDashboard(source);
             return;
         }
 
         String targetInput = args[0];
-        Player targetPlayer = findOnlinePlayer(targetInput);
+        Player targetPlayer = findOnlinePlayer(server, targetInput);
         if (targetPlayer == null) {
             sendError(source, "玩家 " + targetInput + " 不在线或不存在");
-            if (isInteractive(source)) {
-                Messages.sendActionBar(source, List.of(
-                        Messages.pill("插件总览", "/st status",
-                                Messages.tooltip(Component.text("查看插件运行状态总览", Messages.TEXT_PRIMARY)),
-                                Messages.ACCENT),
-                        Messages.suggestPill("修改离线线路", "/st transfer " + targetInput + " ",
-                                Messages.tooltip(Component.text("为离线玩家预设下次登录线路", Messages.TEXT_PRIMARY)),
-                                Messages.WARNING)), null);
-            }
+            Messages.sendActionBar(source, List.of(
+                    Messages.pill("插件总览", "/st status", "查看插件运行状态总览", Messages.ACCENT),
+                    Messages.suggestPill("修改离线线路", "/st transfer " + targetInput + " ",
+                            "为离线玩家预设下次登录线路", Messages.WARNING)), null);
             return;
         }
 
@@ -114,26 +103,16 @@ public class StatusSubCommand extends AbstractSubCommand {
 
     private void renderPluginDashboard(CommandSource source) {
         boolean interactive = isInteractive(source);
-        Map<String, ServerInfo> routes = configManager.getTransferServers();
-        if (routes == null) {
-            routes = Map.of();
-        }
-        List<TransferRule> rules = configManager.getTransferRules();
-        if (rules == null) {
-            rules = List.of();
-        }
+        Map<String, ServerInfo> routes = getServers();
+        List<TransferRule> rules = getRules();
         long enabledRules = rules.stream().filter(TransferRule::isEnabled).count();
 
-        Collection<Player> onlinePlayers = server != null ? server.getAllPlayers() : List.of();
-        if (onlinePlayers == null) {
-            onlinePlayers = List.of();
-        }
+        Collection<Player> onlinePlayers = server != null && server.getAllPlayers() != null
+                ? server.getAllPlayers() : List.of();
         int totalOnline = onlinePlayers.size();
 
         Map<String, Integer> routeCounts = new LinkedHashMap<>();
-        for (String routeKey : routes.keySet()) {
-            routeCounts.put(routeKey, 0);
-        }
+        routes.keySet().forEach(k -> routeCounts.put(k, 0));
         int defaultEntryCount = 0;
         int transferringCount = 0;
         int supportedCount = 0;
@@ -141,7 +120,7 @@ public class StatusSubCommand extends AbstractSubCommand {
         for (Player player : onlinePlayers) {
             String connected = connectionManager.findConnectedRoute(player);
             if (connected != null && routeCounts.containsKey(connected)) {
-                routeCounts.put(connected, routeCounts.get(connected) + 1);
+                routeCounts.merge(connected, 1, Integer::sum);
             } else {
                 defaultEntryCount++;
             }
@@ -156,7 +135,6 @@ public class StatusSubCommand extends AbstractSubCommand {
         sendEmpty(source);
         sendHeader(source, "运行总览", totalOnline + " 人在线");
 
-        // 核心模块状态
         sendSection(source, "核心引擎");
 
         Component rulesVal = Component.text()
@@ -198,7 +176,6 @@ public class StatusSubCommand extends AbstractSubCommand {
                         configManager.isDebugMode() ? Messages.WARNING : Messages.MUTED))
                 .build());
 
-        // 线路分布
         String routeMeta = routes.size() + " 条线路"
                 + (totalOnline > 0 ? " · 兼容 " + supportedCount + "/" + totalOnline : "")
                 + (transferringCount > 0 ? " · 转移中 " + transferringCount : "");
@@ -209,14 +186,13 @@ public class StatusSubCommand extends AbstractSubCommand {
             String key = entry.getKey();
             ServerInfo info = entry.getValue();
             int count = routeCounts.getOrDefault(key, 0);
-            boolean isFallback = key.equals(fallback);
 
             TextComponent.Builder line = Component.text()
                     .append(Component.text("   ◆ ", count > 0 ? Messages.SUCCESS : Messages.ACCENT))
                     .append(Component.text(info.getDisplayName(), Messages.TEXT_PRIMARY))
                     .append(Component.text(" /" + key, Messages.INFO))
                     .append(Component.text("  " + count + "人", count > 0 ? Messages.SUCCESS : Messages.MUTED));
-            if (isFallback) {
+            if (key.equals(fallback)) {
                 line.append(Component.text(" ")).append(Messages.badge("兜底", Messages.WARNING));
             }
             if (info.requiresPermission()) {
@@ -244,24 +220,12 @@ public class StatusSubCommand extends AbstractSubCommand {
         }
 
         sendDivider(source);
-
-        List<Component> actions = List.of(
-                Messages.pill("刷新", "/st status",
-                        Messages.tooltip(Component.text("刷新插件运行总览", Messages.TEXT_PRIMARY)),
-                        Messages.ACCENT),
-                Messages.pill("线路列表", "/st list",
-                        Messages.tooltip(Component.text("查看全部优化线路", Messages.TEXT_PRIMARY)),
-                        Messages.SUCCESS),
-                Messages.pill("路由规则", "/st rules",
-                        Messages.tooltip(Component.text("查看与核对路由规则", Messages.TEXT_PRIMARY)),
-                        Messages.WARNING),
-                Messages.pill("热重载", "/st reload",
-                        Messages.tooltip(Component.text("热重载配置、规则与命令", Messages.TEXT_PRIMARY)),
-                        Messages.INFO),
-                Messages.suggestPill("查玩家", "/st status ",
-                        Messages.tooltip(Component.text("填充 /st status <玩家>", Messages.TEXT_PRIMARY)),
-                        Messages.MUTED));
-        Messages.sendActionBar(source, actions,
+        Messages.sendActionBar(source, List.of(
+                Messages.pill("刷新", "/st status", "刷新插件运行总览", Messages.ACCENT),
+                Messages.pill("线路列表", "/st list", "查看全部优化线路", Messages.SUCCESS),
+                Messages.pill("路由规则", "/st rules", "查看与核对路由规则", Messages.WARNING),
+                Messages.pill("热重载", "/st reload", "热重载配置、规则与命令", Messages.INFO),
+                Messages.suggestPill("查玩家", "/st status ", "查看指定在线玩家状态", Messages.MUTED)),
                 "查看单人状态: /st status <玩家> · 路由诊断: /st check <玩家> · 热重载: /st reload");
         sendEmpty(source);
     }
@@ -270,12 +234,10 @@ public class StatusSubCommand extends AbstractSubCommand {
         UUID uuid = target.getUniqueId();
         String username = target.getUsername();
         long ping = target.getPing();
+        Map<String, ServerInfo> allServers = getServers();
+
         String connectedRoute = connectionManager.findConnectedRoute(target);
         String historyRoute = connectionManager.getHistoryRoute(uuid);
-        Map<String, ServerInfo> allServers = configManager.getTransferServers();
-        if (allServers == null) {
-            allServers = Map.of();
-        }
         ServerInfo connectedInfo = connectedRoute != null ? allServers.get(connectedRoute) : null;
         ServerInfo historyInfo = historyRoute != null ? allServers.get(historyRoute) : null;
         String location = connectionManager.getPlayerLocation(uuid);
@@ -286,7 +248,7 @@ public class StatusSubCommand extends AbstractSubCommand {
         PlayerLatencyMonitor.LatencyStatistics stats = connectionManager.getLatencyStatistics(uuid);
 
         String virtualHost = target.getVirtualHost()
-                .map(StatusSubCommand::formatSocketAddress)
+                .map(addr -> addr.getHostString() + ":" + addr.getPort())
                 .orElse(null);
         ProtocolVersion proto = target.getProtocolVersion();
         String protoText = proto != null ? proto.getMostRecentSupportedVersion() + " (#" + proto.getProtocol() + ")" : "未知";
@@ -294,15 +256,12 @@ public class StatusSubCommand extends AbstractSubCommand {
         sendEmpty(source);
         sendHeader(source, "玩家状态", username);
 
-        // 延迟
-        Component pingVal = Component.text()
+        sendKeyValue(source, "实时延迟", Component.text()
                 .append(Messages.signalBar(ping))
                 .append(Component.text(" " + Messages.formatPing(ping) + " ", Messages.pingColor(ping)))
                 .append(Messages.badge(Messages.pingTier(ping), Messages.pingColor(ping)))
-                .build();
-        sendKeyValue(source, "实时延迟", pingVal);
+                .build());
 
-        // 当前入口
         Component currentVal;
         if (connectedInfo != null) {
             currentVal = Component.text()
@@ -321,29 +280,19 @@ public class StatusSubCommand extends AbstractSubCommand {
         }
         sendKeyValue(source, "当前线路", currentVal);
 
-        // 历史线路
-        Component historyVal;
-        if (historyRoute == null) {
-            historyVal = Component.text("无记录", Messages.MUTED);
-        } else if (historyInfo != null) {
-            historyVal = Component.text()
-                    .append(Component.text(historyInfo.getDisplayName(), Messages.TEXT_PRIMARY))
-                    .append(Component.text(" (/" + historyRoute + ")", Messages.INFO))
-                    .build();
-        } else {
-            historyVal = Component.text()
-                    .append(Component.text(historyRoute + " ", Messages.WARNING))
-                    .append(Messages.badge("线路已失效", Messages.DANGER))
-                    .build();
-        }
+        Component historyVal = historyRoute == null
+                ? Component.text("无记录", Messages.MUTED)
+                : historyInfo != null
+                        ? Component.text(historyInfo.getDisplayName(), Messages.TEXT_PRIMARY)
+                                .append(Component.text(" (/" + historyRoute + ")", Messages.INFO))
+                        : Component.text(historyRoute + " ", Messages.WARNING)
+                                .append(Messages.badge("线路已失效", Messages.DANGER));
         sendKeyValue(source, "历史线路", historyVal);
 
-        // 地理位置
-        sendKeyValue(source, "归属位置",
-                location != null && !location.isBlank() ? location : "未解析 / 本地地址",
-                location != null && !location.isBlank() ? Messages.TEXT_PRIMARY : Messages.MUTED);
+        boolean hasLocation = location != null && !location.isBlank();
+        sendKeyValue(source, "归属位置", hasLocation ? location : "未解析 / 本地地址",
+                hasLocation ? Messages.TEXT_PRIMARY : Messages.MUTED);
 
-        // 客户端与转移支持
         TextComponent.Builder clientBuilder = Component.text();
         if (floodgate) {
             clientBuilder.append(Messages.badge("Bedrock / Floodgate", Messages.WARNING));
@@ -358,7 +307,6 @@ public class StatusSubCommand extends AbstractSubCommand {
         }
         sendKeyValue(source, "客户端态", clientBuilder.build());
 
-        // 延迟监控与统计摘要
         TextComponent.Builder monitorBuilder = Component.text()
                 .append(Messages.statusDot(monitorEnabled, "监控开启", "监控关闭"));
         if (stats != null && stats.sampleCount > 0) {
@@ -370,42 +318,12 @@ public class StatusSubCommand extends AbstractSubCommand {
         sendKeyValue(source, "延迟采样", monitorBuilder.build());
 
         sendDivider(source);
-
-        List<Component> actions = List.of(
-                Messages.pill("路由诊断", "/st check " + username,
-                        Messages.tooltip(Component.text("模拟 " + username + " 的登录路由规则决策", Messages.TEXT_PRIMARY)),
-                        Messages.WARNING),
-                Messages.pill("延迟详情", "/st ping " + username,
-                        Messages.tooltip(Component.text("查看 " + username + " 的完整延迟统计", Messages.TEXT_PRIMARY)),
-                        Messages.INFO),
-                Messages.suggestPill("强制切线", "/st transfer " + username + " ",
-                        Messages.tooltip(Component.text("填充 /st transfer " + username + " <线路>", Messages.TEXT_PRIMARY)),
-                        Messages.SUCCESS),
-                Messages.pill("刷新", "/st status " + username,
-                        Messages.tooltip(Component.text("刷新 " + username + " 的状态", Messages.TEXT_PRIMARY)),
-                        Messages.ACCENT));
-        Messages.sendActionBar(source, actions,
+        Messages.sendActionBar(source, List.of(
+                Messages.pill("路由诊断", "/st check " + username, "模拟 " + username + " 的登录路由决策", Messages.WARNING),
+                Messages.pill("延迟详情", "/st ping " + username, "查看 " + username + " 的完整延迟统计", Messages.INFO),
+                Messages.suggestPill("强制切线", "/st transfer " + username + " ", "为 " + username + " 切换线路", Messages.SUCCESS),
+                Messages.pill("刷新", "/st status " + username, "刷新 " + username + " 的状态", Messages.ACCENT)),
                 "诊断: /st check " + username + " · 延迟: /st ping " + username + " · 切线: /st transfer " + username + " <线路>");
         sendEmpty(source);
-    }
-
-    private Player findOnlinePlayer(String input) {
-        if (server == null || input == null || input.isBlank()) {
-            return null;
-        }
-        try {
-            UUID uuid = UUID.fromString(input);
-            return server.getPlayer(uuid).orElse(null);
-        } catch (IllegalArgumentException ignored) {
-            return server.getPlayer(input).orElse(null);
-        }
-    }
-
-    private static String formatSocketAddress(InetSocketAddress address) {
-        if (address == null) {
-            return null;
-        }
-        String host = address.getHostString();
-        return host == null ? null : host + ":" + address.getPort();
     }
 }
