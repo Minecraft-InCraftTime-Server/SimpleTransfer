@@ -11,6 +11,7 @@ import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.TextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -147,7 +148,7 @@ public final class Messages {
     }
 
     public static Component tooltip(Component... lines) {
-        return tooltip(List.of(lines));
+        return lines == null ? Component.empty() : tooltip(Arrays.asList(lines));
     }
 
     public static Component tooltip(List<Component> lines) {
