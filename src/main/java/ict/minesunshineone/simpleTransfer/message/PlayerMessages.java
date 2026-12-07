@@ -52,8 +52,7 @@ public final class PlayerMessages {
                     ? Component.text(display + " (/" + route + ")", Messages.TEXT_PRIMARY)
                             .hoverEvent(HoverEvent.showText(Messages.tooltip(
                                     Component.text(info.getDisplayName() + " (/" + route + ")", Messages.TEXT_PRIMARY),
-                                    Component.text(info.getDescription(), Messages.TEXT_SECONDARY),
-                                    Component.text("地址: " + info.getHost() + ":" + info.getPort(), Messages.MUTED))))
+                                    Component.text(info.getDescription(), Messages.TEXT_SECONDARY))))
                     : Component.text(display, Messages.TEXT_SECONDARY);
             player.sendMessage(Messages.kv("当前线路", routeVal));
 

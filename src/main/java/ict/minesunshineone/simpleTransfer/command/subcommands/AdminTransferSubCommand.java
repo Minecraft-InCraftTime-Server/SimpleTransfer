@@ -109,7 +109,7 @@ public class AdminTransferSubCommand extends AbstractSubCommand {
             if (isInteractive(source)) {
                 routeText = routeText.hoverEvent(HoverEvent.showText(Messages.tooltip(
                         Component.text(serverInfo.getDisplayName() + " (/" + routeName + ")", Messages.TEXT_PRIMARY),
-                        Component.text("地址 " + serverInfo.getHost() + ":" + serverInfo.getPort(), Messages.MUTED))));
+                        Component.text(serverInfo.getDescription(), Messages.TEXT_SECONDARY))));
             }
             source.sendMessage(Messages.line(Component.text()
                     .append(Component.text("已提交切线: ", Messages.SUCCESS))
@@ -205,7 +205,7 @@ public class AdminTransferSubCommand extends AbstractSubCommand {
                                 "转移 " + targetPlayer + " 至 " + info.getDisplayName(), Messages.ACCENT)
                         : Messages.suggestPill(info.getDisplayName() + " /" + key,
                                 "/st transfer ",
-                                info.getDescription() + " (" + info.getHost() + ":" + info.getPort() + ")", Messages.TEXT_SECONDARY));
+                                info.getDescription(), Messages.TEXT_SECONDARY));
             }
             Messages.sendActionBar(source, pills, null);
         } else {

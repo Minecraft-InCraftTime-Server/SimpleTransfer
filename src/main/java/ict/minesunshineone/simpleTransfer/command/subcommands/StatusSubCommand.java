@@ -169,7 +169,7 @@ public class StatusSubCommand extends AbstractSubCommand {
             } else {
                 line = line.hoverEvent(HoverEvent.showText(Messages.tooltip(
                         Component.text(info.getDisplayName() + " (/" + key + ")", Messages.TEXT_PRIMARY),
-                        Component.text("地址: " + info.getHost() + ":" + info.getPort(), Messages.MUTED),
+                        !info.getDescription().isBlank() ? Component.text(info.getDescription(), Messages.TEXT_SECONDARY) : null,
                         info.requiresPermission() ? Component.text("权限: " + info.getPermission(), Messages.MUTED) : null,
                         key.equals(fallback) ? Component.text("角色: 兜底安全线路", Messages.WARNING) : null)));
             }
@@ -218,8 +218,9 @@ public class StatusSubCommand extends AbstractSubCommand {
             if (isInteractive(source)) {
                 currentVal = currentVal.hoverEvent(HoverEvent.showText(Messages.tooltip(
                         Component.text(connectedInfo.getDisplayName() + " (/" + connectedRoute + ")", Messages.TEXT_PRIMARY),
-                        Component.text("地址: " + connectedInfo.getHost() + ":" + connectedInfo.getPort(), Messages.MUTED),
-                        virtualHost != null ? Component.text("域名: " + virtualHost, Messages.TEXT_SECONDARY) : null)));
+                        !connectedInfo.getDescription().isBlank()
+                                ? Component.text(connectedInfo.getDescription(), Messages.TEXT_SECONDARY) : null,
+                        virtualHost != null ? Component.text("域名: " + virtualHost, Messages.MUTED) : null)));
             }
         } else {
             currentVal = Component.text("默认入口", Messages.TEXT_SECONDARY);

@@ -202,7 +202,7 @@ public class RulesSubCommand extends AbstractSubCommand {
             String target = actionMap.get("transfer") != null ? String.valueOf(actionMap.get("transfer")) : null;
             ServerInfo info = target != null ? servers.get(target) : null;
             lines.add(info != null
-                    ? Component.text("动作: 转移至 " + info.getDisplayName() + " (" + info.getHost() + ":" + info.getPort() + ")", Messages.ACCENT)
+                    ? Component.text("动作: 转移至 " + info.getDisplayName() + " (/" + target + ")", Messages.ACCENT)
                     : Component.text("动作: 转移至不存在的线路 /" + target, Messages.DANGER));
         } else if (actionMap != null && actionMap.containsKey("reject")) {
             lines.add(Component.text("动作: 拒绝连接 (" + rule.getRejectReason() + ")", Messages.DANGER));

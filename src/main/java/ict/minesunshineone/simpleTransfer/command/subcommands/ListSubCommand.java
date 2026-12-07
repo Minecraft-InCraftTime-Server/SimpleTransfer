@@ -133,7 +133,6 @@ public class ListSubCommand extends AbstractSubCommand {
             hoverLines.add(Component.text(description, Messages.TEXT_SECONDARY));
         }
         if (admin) {
-            hoverLines.add(Component.text("地址: " + info.getHost() + ":" + info.getPort(), Messages.MUTED));
             if (info.requiresPermission()) {
                 hoverLines.add(Component.text("权限: " + info.getPermission(), Messages.MUTED));
             }

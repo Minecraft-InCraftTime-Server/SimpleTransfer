@@ -128,9 +128,7 @@ public final class CheckSubCommand extends AbstractSubCommand {
         Component geoVal = Component.text(geoSummary, "未解析".equals(geoSummary) ? Messages.MUTED : Messages.TEXT_PRIMARY);
         if (remoteIp != null) {
             geoVal = interactive
-                    ? geoVal.hoverEvent(HoverEvent.showText(Messages.tooltip(
-                            Component.text("IP: " + remoteIp, Messages.TEXT_PRIMARY),
-                            Component.text("UUID: " + uuid, Messages.MUTED))))
+                    ? geoVal.hoverEvent(HoverEvent.showText(Component.text("UUID: " + uuid, Messages.MUTED)))
                     : geoVal.append(Component.text(" [" + remoteIp + "]", Messages.MUTED));
         }
         sendKeyValue(source, "网络归属", geoVal);
