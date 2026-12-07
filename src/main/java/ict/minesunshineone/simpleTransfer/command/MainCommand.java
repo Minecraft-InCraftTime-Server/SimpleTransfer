@@ -149,10 +149,10 @@ public class MainCommand implements SimpleCommand {
 
         if (closest != null) {
             String cmd = "/st " + closest.getName();
-            actions.add(Messages.pill("执行 " + cmd, cmd, closest.getDescription(), Messages.WARNING));
-            consoleHint.append("您是不是想输入 ").append(cmd).append(" ?  |  ");
+            actions.add(Messages.pill("执行 " + cmd, cmd, closest.getDescription(), Messages.ACCENT));
+            consoleHint.append("您是不是想输入 ").append(cmd).append(" ? | ");
         }
-        actions.add(Messages.pill("查看帮助", "/st help", "打开 SimpleTransfer 命令面板", Messages.ACCENT));
+        actions.add(Messages.pill("帮助", "/st help", "打开 SimpleTransfer 命令帮助", Messages.TEXT_SECONDARY));
         consoleHint.append("输入 /st help 查看所有可用命令");
         Messages.sendActionBar(source, actions, consoleHint.toString());
     }

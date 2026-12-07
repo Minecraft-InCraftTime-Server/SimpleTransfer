@@ -11,7 +11,6 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.TextComponent;
 import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.event.HoverEvent;
-import net.kyori.adventure.text.format.TextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 
 import java.util.ArrayList;
@@ -20,8 +19,7 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * 路由规则列表子命令（管理员专用）
- * 按优先级顺序展示规则状态、条件与动作，支持过滤与分页
+ * 路由规则列表子命令（管理员专用）：简约单行，无杂点
  */
 public class RulesSubCommand extends AbstractSubCommand {
 
@@ -99,29 +97,18 @@ public class RulesSubCommand extends AbstractSubCommand {
             matched.add(new IndexedRule(i + 1, rule));
         }
 
-        sendEmpty(source);
-        sendHeader(source, "路由规则", "启用 " + enabledTotal + "/" + allRules.size() + " 条");
-
-        TextComponent.Builder engineBar = Component.text()
-                .append(Component.text(" ▸ ", Messages.ACCENT))
-                .append(Component.text("规则引擎 ", Messages.MUTED))
-                .append(Messages.statusDot(configManager.isRulesEnabled(), "已启用", "已暂停"))
-                .append(Component.text(" · 按序号自上而下首条命中", Messages.MUTED));
-        if (!"all".equals(filter)) {
-            engineBar.append(Component.text(" "))
-                    .append(Messages.badge("enabled".equals(filter) ? "仅启用" : "仅禁用", Messages.INFO));
-        }
-        source.sendMessage(engineBar.build());
+        String sub = "启用 " + enabledTotal + "/" + allRules.size()
+                + (configManager.isRulesEnabled() ? "" : " / 已暂停")
+                + ("all".equals(filter) ? "" : " / " + ("enabled".equals(filter) ? "仅启用" : "仅禁用"));
+        sendHeader(source, "路由规则", sub);
 
         if (allRules.isEmpty()) {
-            sendInfo(source, "未配置任何路由规则，可在 rules.conf 中添加后热重载");
-            sendEmpty(source);
+            sendInfo(source, "未配置任何路由规则");
             return;
         }
         if (matched.isEmpty()) {
             sendInfo(source, "当前筛选条件下没有匹配的规则");
             sendFooter(source, filter, 1, 1);
-            sendEmpty(source);
             return;
         }
 
@@ -139,7 +126,6 @@ public class RulesSubCommand extends AbstractSubCommand {
         }
 
         sendFooter(source, filter, page, totalPages);
-        sendEmpty(source);
     }
 
     private void renderRuleRow(CommandSource source, int priority, TransferRule rule,
@@ -149,150 +135,133 @@ public class RulesSubCommand extends AbstractSubCommand {
         Map<String, Object> actionMap = rule.getAction();
         Map<String, Object> conditions = rule.getConditions();
 
-        Component rowComponent = Component.text()
-                .append(Component.text(String.format("  #%02d ", priority), Messages.MUTED))
-                .append(Component.text(enabled ? "● " : "○ ", enabled ? Messages.SUCCESS : Messages.CHROME))
-                .append(Component.text(name, enabled ? Messages.TEXT_PRIMARY : Messages.MUTED,
-                        enabled ? TextDecoration.BOLD : TextDecoration.STRIKETHROUGH))
-                .append(Component.text("  → ", Messages.CHROME))
-                .append(buildActionBadge(rule, actionMap, servers))
-                .build();
+        TextComponent.Builder row = Component.text()
+                .append(Component.text("#" + priority + " ", Messages.MUTED));
+        if (!enabled) {
+            row.append(Component.text("[禁用] ", Messages.MUTED))
+                    .append(Component.text(name, Messages.MUTED, TextDecoration.STRIKETHROUGH));
+        } else {
+            row.append(Component.text(name, Messages.TEXT_PRIMARY));
+        }
 
+        if (conditions != null && !conditions.isEmpty()) {
+            row.append(Component.text(" | " + summarizeConditions(conditions), Messages.MUTED));
+        }
+
+        row.append(Component.text(" -> ", Messages.CHROME))
+                .append(buildActionSummary(rule, actionMap, servers));
+
+        Component built = row.build();
         if (interactive) {
-            rowComponent = rowComponent
+            built = built
                     .hoverEvent(HoverEvent.showText(buildRuleTooltip(priority, rule, servers)))
                     .clickEvent(ClickEvent.suggestCommand("/st check "));
         }
-        source.sendMessage(rowComponent);
-
-        if (conditions != null && !conditions.isEmpty()) {
-            TextComponent.Builder condRow = Component.text().append(Component.text("      条件: ", Messages.MUTED));
-            boolean first = true;
-            for (Map.Entry<String, Object> entry : conditions.entrySet()) {
-                if (!first) {
-                    condRow.append(Component.text(" · ", Messages.CHROME));
-                }
-                condRow.append(Component.text(entry.getKey(), Messages.INFO))
-                        .append(Component.text("=", Messages.CHROME))
-                        .append(formatConditionValue(entry.getKey(), entry.getValue(), false));
-                first = false;
-            }
-            source.sendMessage(condRow.build());
-        }
-
-        if (!interactive && actionMap != null && actionMap.containsKey("reject")) {
-            source.sendMessage(Component.text("      拒绝理由: ", Messages.MUTED)
-                    .append(Component.text(String.valueOf(rule.getRejectReason()), Messages.DANGER)));
-        }
+        source.sendMessage(built);
     }
 
-    private Component buildActionBadge(TransferRule rule, Map<String, Object> actionMap, Map<String, ServerInfo> servers) {
+    private Component buildActionSummary(TransferRule rule, Map<String, Object> actionMap, Map<String, ServerInfo> servers) {
         if (actionMap == null || actionMap.isEmpty()) {
-            return Messages.badge("无动作", Messages.MUTED);
+            return Component.text("无动作", Messages.MUTED);
         }
         if (actionMap.containsKey("transfer")) {
             Object rawTarget = actionMap.get("transfer");
             String targetRoute = rawTarget != null ? String.valueOf(rawTarget) : null;
             ServerInfo info = targetRoute != null ? servers.get(targetRoute) : null;
             return info != null
-                    ? Messages.badge("转移 " + info.getDisplayName() + " /" + targetRoute, Messages.SUCCESS)
-                    : Messages.badge("转移 /" + (targetRoute != null ? targetRoute : "?") + " (缺失)", Messages.DANGER);
+                    ? Component.text(info.getDisplayName() + " (/" + targetRoute + ")", Messages.ACCENT)
+                    : Component.text("/" + (targetRoute != null ? targetRoute : "?") + " (缺失)", Messages.DANGER);
         }
         if (actionMap.containsKey("reject")) {
             String reason = rule.getRejectReason();
-            String preview = reason == null ? "拒绝连接" : truncate(reason.replaceAll("§[0-9a-fA-Fk-oK-OrR]", ""), 18);
-            return Messages.badge("拦截", Messages.DANGER).append(Component.text(" " + preview, Messages.TEXT_SECONDARY));
+            String preview = reason == null ? "" : " " + truncate(reason.replaceAll("§[0-9a-fA-Fk-oK-OrR]", ""), 14);
+            return Component.text("拦截", Messages.DANGER).append(Component.text(preview, Messages.MUTED));
         }
         if (actionMap.containsKey("skip")) {
-            return Messages.badge("跳过自动转移", Messages.WARNING);
+            return Component.text("跳过", Messages.WARNING);
         }
-        return Messages.badge(actionMap.toString(), Messages.MUTED);
+        return Component.text(actionMap.toString(), Messages.MUTED);
     }
 
     private Component buildRuleTooltip(int priority, TransferRule rule, Map<String, ServerInfo> servers) {
         List<Component> lines = new ArrayList<>();
-        lines.add(Component.text("#" + priority + " " + rule.getName(), Messages.ACCENT, TextDecoration.BOLD)
-                .append(Component.text("  "))
-                .append(Messages.statusDot(rule.isEnabled(), "已启用", "已禁用")));
+        lines.add(Component.text("#" + priority + " " + rule.getName() + (rule.isEnabled() ? " (已启用)" : " (已禁用)"),
+                Messages.TEXT_PRIMARY, TextDecoration.BOLD));
 
         Map<String, Object> conditions = rule.getConditions();
         if (conditions != null && !conditions.isEmpty()) {
-            lines.add(Component.text("匹配条件 (AND):", Messages.MUTED));
             conditions.forEach((k, v) -> lines.add(
-                    Component.text("  • " + translateConditionKey(k) + ": ", Messages.TEXT_SECONDARY)
-                            .append(formatConditionValue(k, v, true))));
+                    Component.text(translateConditionKey(k) + ": ", Messages.MUTED)
+                            .append(Component.text(formatValue(k, v, true), Messages.TEXT_SECONDARY))));
         } else {
-            lines.add(Component.text("匹配条件: 无限制（匹配所有玩家）", Messages.MUTED));
+            lines.add(Component.text("条件: 无限制 (匹配所有玩家)", Messages.MUTED));
         }
 
         Map<String, Object> actionMap = rule.getAction();
         if (actionMap != null && actionMap.containsKey("transfer")) {
-            Object rawTarget = actionMap.get("transfer");
-            String target = rawTarget != null ? String.valueOf(rawTarget) : null;
+            String target = actionMap.get("transfer") != null ? String.valueOf(actionMap.get("transfer")) : null;
             ServerInfo info = target != null ? servers.get(target) : null;
-            if (info != null) {
-                lines.add(Component.text("执行动作: ", Messages.MUTED)
-                        .append(Component.text("转移至 " + info.getDisplayName() + " (/" + target + ")", Messages.SUCCESS)));
-                lines.add(Component.text("目标地址: ", Messages.MUTED)
-                        .append(Component.text(info.getHost() + ":" + info.getPort(), Messages.TEXT_PRIMARY)));
-            } else {
-                lines.add(Component.text("执行动作: 转移至不存在的线路 /" + target, Messages.DANGER));
-            }
+            lines.add(info != null
+                    ? Component.text("动作: 转移至 " + info.getDisplayName() + " (" + info.getHost() + ":" + info.getPort() + ")", Messages.ACCENT)
+                    : Component.text("动作: 转移至不存在的线路 /" + target, Messages.DANGER));
         } else if (actionMap != null && actionMap.containsKey("reject")) {
-            lines.add(Component.text("执行动作: 拒绝连接 (REJECT)", Messages.DANGER));
-            lines.add(Component.text("拒绝理由: ", Messages.MUTED)
-                    .append(Component.text(String.valueOf(rule.getRejectReason()), Messages.TEXT_PRIMARY)));
+            lines.add(Component.text("动作: 拒绝连接 (" + rule.getRejectReason() + ")", Messages.DANGER));
         } else if (actionMap != null && actionMap.containsKey("skip")) {
-            lines.add(Component.text("执行动作: 跳过后续规则与历史转移", Messages.WARNING));
+            lines.add(Component.text("动作: 跳过自动转移", Messages.WARNING));
         }
 
-        lines.add(Component.text("▸ 点击填充 /st check 测试玩家匹配", Messages.ACCENT));
+        lines.add(Component.text("点击填充 /st check 测试", Messages.MUTED));
         return Messages.tooltip(lines);
     }
 
-    private Component formatConditionValue(String key, Object value, boolean detailed) {
+    private String summarizeConditions(Map<String, Object> conditions) {
+        List<String> parts = new ArrayList<>();
+        for (Map.Entry<String, Object> entry : conditions.entrySet()) {
+            parts.add(entry.getKey() + "=" + formatValue(entry.getKey(), entry.getValue(), false));
+        }
+        return truncate(String.join(", ", parts), 34);
+    }
+
+    private String formatValue(String key, Object value, boolean detailed) {
         if (value == null) {
-            return Component.text("null", Messages.MUTED);
+            return "null";
         }
         if (value instanceof List<?> list) {
             if (!detailed || list.size() > 3) {
-                return Component.text(list.size() + " 项", Messages.WARNING);
+                return list.size() + "项";
             }
-            return Component.text(String.join(", ", list.stream().map(String::valueOf).toList()), Messages.WARNING);
+            return String.join(", ", list.stream().map(String::valueOf).toList());
         }
         String text = String.valueOf(value);
         if ("uuid".equals(key) && !detailed && text.length() > 12) {
             int count = text.split("\\|").length;
-            return Component.text(count > 1 ? count + " 个 UUID" : text.substring(0, 8) + "...", Messages.WARNING);
+            return count > 1 ? count + "个UUID" : text.substring(0, 8) + "...";
         }
-        TextColor color = text.startsWith("!") ? Messages.DANGER : Messages.WARNING;
-        return Component.text(detailed ? text : truncate(text, 28), color);
+        return detailed ? text : truncate(text, 20);
     }
 
     private void sendFooter(CommandSource source, String filter, int page, int totalPages) {
-        sendDivider(source);
-
         List<Component> actions = new ArrayList<>();
         if (totalPages > 1) {
             if (page > 1) {
-                actions.add(Messages.pill("« 上一页", "/st rules " + filter + " " + (page - 1),
-                        "切换到第 " + (page - 1) + " 页", Messages.ACCENT));
+                actions.add(Messages.pill("上一页", "/st rules " + filter + " " + (page - 1),
+                        "切换到第 " + (page - 1) + " 页", Messages.TEXT_SECONDARY));
             }
-            actions.add(Component.text("第 " + page + "/" + totalPages + " 页", Messages.MUTED));
+            actions.add(Component.text(page + "/" + totalPages, Messages.MUTED));
             if (page < totalPages) {
-                actions.add(Messages.pill("下一页 »", "/st rules " + filter + " " + (page + 1),
-                        "切换到第 " + (page + 1) + " 页", Messages.ACCENT));
+                actions.add(Messages.pill("下一页", "/st rules " + filter + " " + (page + 1),
+                        "切换到第 " + (page + 1) + " 页", Messages.TEXT_SECONDARY));
             }
         }
 
         actions.add("enabled".equals(filter)
-                ? Messages.pill("显示全部", "/st rules all", "显示全部启用与禁用的规则", Messages.INFO)
-                : Messages.pill("仅看启用", "/st rules enabled", "仅筛选已启用的路由规则", Messages.SUCCESS));
-        actions.add(Messages.pill("重载规则", "/st reload rules", "热重载 rules.conf 规则文件", Messages.WARNING));
-        actions.add(Messages.suggestPill("路由诊断", "/st check ", "测试在线玩家的规则匹配结果", Messages.ACCENT));
+                ? Messages.pill("全部", "/st rules all", "显示全部规则", Messages.TEXT_SECONDARY)
+                : Messages.pill("仅启用", "/st rules enabled", "仅看已启用规则", Messages.TEXT_SECONDARY));
+        actions.add(Messages.pill("重载规则", "/st reload rules", "热重载 rules.conf", Messages.TEXT_SECONDARY));
+        actions.add(Messages.suggestPill("诊断", "/st check ", "测试在线玩家匹配", Messages.ACCENT));
 
-        String consoleHint = (totalPages > 1 ? "第 " + page + "/" + totalPages + " 页 (/st rules " + filter + " <页码>) · " : "")
-                + "热重载规则: /st reload rules · 诊断: /st check <玩家>";
+        String consoleHint = (totalPages > 1 ? "第 " + page + "/" + totalPages + " 页 | " : "")
+                + "重载: /st reload rules | 诊断: /st check <玩家>";
         Messages.sendActionBar(source, actions, consoleHint);
     }
 
@@ -302,8 +271,8 @@ public class RulesSubCommand extends AbstractSubCommand {
             case "province" -> "省份/地区";
             case "isp" -> "运营商";
             case "hostname" -> "接入域名";
-            case "has_history" -> "存在历史记录";
-            case "uuid" -> "玩家 UUID";
+            case "has_history" -> "历史记录";
+            case "uuid" -> "UUID";
             default -> key;
         };
     }

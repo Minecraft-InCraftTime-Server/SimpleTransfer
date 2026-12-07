@@ -10,14 +10,13 @@ import ict.minesunshineone.simpleTransfer.config.TransferRule;
 import ict.minesunshineone.simpleTransfer.connection.PlayerConnectionManager;
 import ict.minesunshineone.simpleTransfer.message.Messages;
 import ict.minesunshineone.simpleTransfer.model.ServerInfo;
-import net.kyori.adventure.text.Component;
 
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
 /**
- * 热重载配置/规则子命令（管理员专用）
+ * 热重载配置/规则子命令（管理员专用）：一行一项，清晰无杂点
  */
 public class ReloadSubCommand extends AbstractSubCommand {
 
@@ -85,7 +84,7 @@ public class ReloadSubCommand extends AbstractSubCommand {
         }
 
         String scopeLabel = switch (reloadType) {
-            case "config" -> "配置文件与命令";
+            case "config" -> "配置与命令";
             case "rules" -> "路由规则";
             default -> "全部配置与规则";
         };
@@ -114,37 +113,23 @@ public class ReloadSubCommand extends AbstractSubCommand {
         long enabledRules = rules.stream().filter(TransferRule::isEnabled).count();
         Map<String, ServerInfo> servers = getServers();
 
-        sendEmpty(source);
-        sendHeader(source, "热重载完成", scopeLabel + " · " + elapsedMs + "ms");
-
-        if (reloadConfigFile) {
-            sendKeyValue(source, "配置文件", "✓ config.conf 已应用", Messages.SUCCESS);
-            sendKeyValue(source, "线路命令", "✓ 已同步注册 " + servers.size() + " 条线路命令", Messages.SUCCESS);
-            sendKeyValue(source, "路由规则", Component.text("✓ 随配置重载 ", Messages.SUCCESS)
-                    .append(Component.text("(" + enabledRules + "/" + rules.size() + " 条已启用)", Messages.MUTED)));
-        } else {
-            sendKeyValue(source, "路由规则", Component.text("✓ rules.conf 已热重载 ", Messages.SUCCESS)
-                    .append(Component.text("(" + enabledRules + "/" + rules.size() + " 条已启用)", Messages.MUTED)));
-        }
-
-        sendSection(source, "当前生效摘要");
-        sendKeyValue(source, "延迟守护", Messages.statusDot(configManager.isPingMonitorEnabled(), "已启用", "已暂停")
-                .append(Component.text(" · 阈值 " + configManager.getPingThreshold()
-                        + "ms · 间隔 " + configManager.getCheckInterval() + "s", Messages.TEXT_SECONDARY)));
-        sendKeyValue(source, "线路列表",
-                servers.isEmpty() ? "无" : String.join(", ", servers.keySet()), Messages.INFO);
-
+        sendHeader(source, "热重载完成", scopeLabel + " / " + elapsedMs + "ms");
+        sendKeyValue(source, "可用线路",
+                servers.size() + " 条" + (servers.isEmpty() ? "" : " (" + String.join(", ", servers.keySet()) + ")"),
+                Messages.TEXT_PRIMARY);
+        sendKeyValue(source, "路由规则", enabledRules + "/" + rules.size() + " 条启用", Messages.TEXT_SECONDARY);
+        sendKeyValue(source, "延迟监控", configManager.isPingMonitorEnabled()
+                ? "已启用 (阈值 " + configManager.getPingThreshold() + "ms / 间隔 " + configManager.getCheckInterval() + "s)"
+                : "已暂停", configManager.isPingMonitorEnabled() ? Messages.SUCCESS : Messages.MUTED);
         if (configManager.isTransferTimeoutProtectionEnabled()) {
-            sendKeyValue(source, "兜底保护", Component.text("兜底 /" + configManager.getFallbackServer(), Messages.TEXT_PRIMARY)
-                    .append(Component.text(" · 超时 " + configManager.getTransferTimeout() + "ms", Messages.MUTED)));
+            sendKeyValue(source, "超时保护", "兜底 /" + configManager.getFallbackServer()
+                    + " (超时 " + configManager.getTransferTimeout() + "ms)", Messages.TEXT_SECONDARY);
         }
 
-        sendDivider(source);
         Messages.sendActionBar(source, List.of(
-                Messages.pill("插件总览", "/st status", "查看插件运行总览", Messages.ACCENT),
-                Messages.pill("路由规则", "/st rules", "检查已生效的路由规则", Messages.WARNING),
-                Messages.pill("线路列表", "/st list", "查看已注册的全部线路", Messages.SUCCESS)),
-                "总览: /st status · 规则: /st rules · 线路: /st list");
-        sendEmpty(source);
+                Messages.pill("总览", "/st status", "查看插件运行总览", Messages.TEXT_SECONDARY),
+                Messages.pill("规则", "/st rules", "查看路由规则", Messages.TEXT_SECONDARY),
+                Messages.pill("线路", "/st list", "查看可用线路", Messages.TEXT_SECONDARY)),
+                "总览: /st status | 规则: /st rules | 线路: /st list");
     }
 }

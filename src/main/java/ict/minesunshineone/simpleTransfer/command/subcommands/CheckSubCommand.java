@@ -14,7 +14,6 @@ import ict.minesunshineone.simpleTransfer.connection.TransferService;
 import ict.minesunshineone.simpleTransfer.message.Messages;
 import ict.minesunshineone.simpleTransfer.model.ServerInfo;
 import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.TextComponent;
 import net.kyori.adventure.text.event.HoverEvent;
 
 import java.net.InetSocketAddress;
@@ -24,7 +23,7 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * 路由诊断子命令（管理员专用，只读不执行转移）
+ * 路由诊断子命令（管理员专用，只读不执行转移）：一行一项，清晰无杂点
  */
 public final class CheckSubCommand extends AbstractSubCommand {
     private final ProxyServer proxy;
@@ -116,51 +115,42 @@ public final class CheckSubCommand extends AbstractSubCommand {
         String remoteIp = (remoteAddr != null && remoteAddr.getAddress() != null)
                 ? remoteAddr.getAddress().getHostAddress() : null;
 
-        sendEmpty(source);
-        sendHeader(source, "路由诊断", username);
+        sendHeader(source, "路由诊断", username + " / 只读");
 
-        sendSection(source, "连接画像");
-
-        sendKeyValue(source, "接入入口", Component.text()
-                .append(Component.text(vhost, Messages.TEXT_PRIMARY))
-                .append(Component.text("  →  ", Messages.CHROME))
-                .append(currentInfo != null
-                        ? Messages.badge(currentInfo.getDisplayName() + " /" + currentRoute, Messages.SUCCESS)
-                        : Messages.badge("默认入口", Messages.MUTED))
-                .build());
+        Component currentVal = currentInfo != null
+                ? Component.text(currentInfo.getDisplayName() + " (/" + currentRoute + ")", Messages.TEXT_PRIMARY)
+                : Component.text("默认入口", Messages.MUTED);
+        sendKeyValue(source, "接入入口", Component.text(vhost, Messages.TEXT_SECONDARY)
+                .append(Component.text(" -> ", Messages.CHROME))
+                .append(currentVal));
 
         String geoSummary = buildGeoSummary(context, formattedLocation);
-        Component geoVal = Component.text(geoSummary, "未解析".equals(geoSummary) ? Messages.MUTED : Messages.INFO);
+        Component geoVal = Component.text(geoSummary, "未解析".equals(geoSummary) ? Messages.MUTED : Messages.TEXT_PRIMARY);
         if (remoteIp != null) {
             geoVal = interactive
                     ? geoVal.hoverEvent(HoverEvent.showText(Messages.tooltip(
-                            Component.text("网络归属详情", Messages.TEXT_PRIMARY),
-                            Component.text("客户端 IP: " + remoteIp, Messages.TEXT_SECONDARY),
+                            Component.text("IP: " + remoteIp, Messages.TEXT_PRIMARY),
                             Component.text("UUID: " + uuid, Messages.MUTED))))
                     : geoVal.append(Component.text(" [" + remoteIp + "]", Messages.MUTED));
         }
-        sendKeyValue(source, "归属解析", geoVal);
+        sendKeyValue(source, "网络归属", geoVal);
 
-        TextComponent.Builder clientState = Component.text();
-        if (floodgate) {
-            clientState.append(Messages.badge("Bedrock 豁免", Messages.WARNING));
-        } else if (supported) {
-            clientState.append(Messages.statusDot(true, "支持转移", ""));
-        } else {
-            clientState.append(Messages.statusDot(false, "", "版本不支持"));
-        }
-        clientState.append(Component.text(" · "
-                + (proto != null ? proto.getMostRecentSupportedVersion() : "未知")
-                + " · " + (intent != null ? intent.name() : "未知") + " · ", Messages.MUTED))
-                .append(Component.text(Messages.formatPing(ping), Messages.pingColor(ping)));
-        sendKeyValue(source, "客户端态", clientState.build());
-
-        sendSection(source, "路由决策链");
+        Component clientVal = (floodgate
+                ? Component.text("Bedrock", Messages.WARNING)
+                : supported
+                        ? Component.text("可转移", Messages.SUCCESS)
+                        : Component.text("不支持", Messages.DANGER))
+                .append(Component.text(" ("
+                        + (proto != null ? proto.getMostRecentSupportedVersion() : "未知")
+                        + " / " + (intent != null ? intent.name() : "未知") + " / ", Messages.MUTED))
+                .append(Component.text(Messages.formatPing(ping), Messages.pingColor(ping)))
+                .append(Component.text(")", Messages.MUTED));
+        sendKeyValue(source, "客户端态", clientVal);
 
         String recommendedRoute = null;
 
         if (floodgate) {
-            source.sendMessage(Component.text("   ○ Bedrock/Floodgate 玩家默认豁免自动规则与转移", Messages.WARNING));
+            sendKeyValue(source, "路由决策", "Bedrock/Floodgate 豁免自动转移", Messages.WARNING);
         } else {
             boolean matchedRule = false;
             if (configManager.isRulesEnabled()) {
@@ -174,104 +164,93 @@ public final class CheckSubCommand extends AbstractSubCommand {
                     TransferRule.Match match = rule.evaluate(context);
                     if (match == TransferRule.Match.GEO_UNAVAILABLE) {
                         matchedRule = true;
-                        sendKeyValue(source, "决策动作", "地区路由数据不可用，登录需稍后重试", Messages.WARNING);
+                        sendKeyValue(source, "路由决策", "地区路由数据不可用，需稍后重试", Messages.WARNING);
                         break;
                     }
                     if (match == TransferRule.Match.YES) {
                         matchedRule = true;
                         int priority = i + 1;
-                        Component ruleLabel = Component.text("#" + priority + " " + rule.getName(), Messages.WARNING);
+                        Component ruleLabel = Component.text("#" + priority + " " + rule.getName(), Messages.TEXT_PRIMARY);
                         if (interactive && rule.getConditions() != null && !rule.getConditions().isEmpty()) {
                             List<Component> tip = new ArrayList<>();
-                            tip.add(Component.text("命中规则 #" + priority + " · " + rule.getName(), Messages.WARNING));
+                            tip.add(Component.text("命中规则 #" + priority + " " + rule.getName(), Messages.TEXT_PRIMARY));
                             rule.getConditions().forEach((k, v) ->
-                                    tip.add(Component.text("  " + k + " = " + v, Messages.TEXT_SECONDARY)));
+                                    tip.add(Component.text(k + " = " + v, Messages.TEXT_SECONDARY)));
                             ruleLabel = ruleLabel.hoverEvent(HoverEvent.showText(Messages.tooltip(tip)));
                         }
                         sendKeyValue(source, "命中规则", ruleLabel);
 
                         String action = rule.executeAction();
                         if ("REJECT".equals(action)) {
-                            sendKeyValue(source, "决策动作", Messages.badge("拒绝连接 REJECT", Messages.DANGER)
-                                    .append(Component.text(" " + String.valueOf(rule.getRejectReason()),
-                                            Messages.TEXT_SECONDARY)));
+                            sendKeyValue(source, "决策动作", Component.text("拒绝连接", Messages.DANGER)
+                                    .append(Component.text(" (" + rule.getRejectReason() + ")", Messages.MUTED)));
                         } else if (action == null) {
-                            sendKeyValue(source, "决策动作", Messages.badge("跳过自动转移 (SKIP)", Messages.INFO));
+                            sendKeyValue(source, "决策动作", "跳过自动转移", Messages.WARNING);
                         } else {
                             recommendedRoute = action;
-                            sendKeyValue(source, "决策动作", formatTargetRoute(action, servers));
-                            showTransferPrecheck(source, target, action);
+                            sendKeyValue(source, "决策动作", formatTargetWithPrecheck(target, action, servers));
                         }
                         break;
                     }
                 }
                 if (!matchedRule) {
-                    sendKeyValue(source, "规则匹配",
-                            "扫描 " + enabledScanned + " 条启用规则未命中，转入历史线路判定", Messages.MUTED);
+                    recommendedRoute = renderHistoryFallback(source, target, uuid, servers,
+                            "未命中 (" + enabledScanned + " 条启用规则)");
                 }
             } else {
-                sendKeyValue(source, "规则引擎", "已全局关闭，直接转入历史线路判定", Messages.MUTED);
-            }
-
-            if (!matchedRule) {
-                String historyRoute = connectionManager.getHistoryRoute(uuid);
-                String finalRoute = historyRoute;
-                boolean fallbackTriggered = false;
-                if (finalRoute != null && !servers.containsKey(finalRoute)
-                        && configManager.isTransferTimeoutProtectionEnabled()) {
-                    finalRoute = configManager.getFallbackServer();
-                    fallbackTriggered = true;
-                }
-
-                if (historyRoute == null) {
-                    sendKeyValue(source, "历史线路", "无历史记录，保持当前入口", Messages.MUTED);
-                } else if (fallbackTriggered) {
-                    sendKeyValue(source, "历史回退", Component.text(historyRoute + " (已失效) → 兜底 ", Messages.WARNING)
-                            .append(formatTargetRoute(finalRoute, servers)));
-                } else {
-                    sendKeyValue(source, "历史候选", formatTargetRoute(finalRoute, servers));
-                }
-
-                if (finalRoute != null) {
-                    recommendedRoute = finalRoute;
-                    showTransferPrecheck(source, target, finalRoute);
-                }
+                recommendedRoute = renderHistoryFallback(source, target, uuid, servers, "规则引擎已关闭");
             }
         }
-
-        source.sendMessage(Component.text("   ⓘ 只读诊断：不会发送 Transfer 请求，也不会写入数据库", Messages.MUTED));
-        sendDivider(source);
 
         List<Component> actions = new ArrayList<>();
         if (recommendedRoute != null && servers.containsKey(recommendedRoute)) {
-            actions.add(Messages.pill("立即转移至 /" + recommendedRoute,
+            actions.add(Messages.pill("转至 /" + recommendedRoute,
                     "/st transfer " + username + " " + recommendedRoute,
-                    "立刻向 " + username + " 发起切线", Messages.SUCCESS));
+                    "立即向 " + username + " 发起切线", Messages.ACCENT));
         }
-        actions.add(Messages.pill("玩家状态", "/st status " + username, "查看 " + username + " 的完整连接状态", Messages.INFO));
-        actions.add(Messages.pill("路由规则", "/st rules", "查看全部路由规则配置", Messages.WARNING));
-        actions.add(Messages.pill("重新诊断", "/st check " + username, "重新运行路由诊断", Messages.ACCENT));
+        actions.add(Messages.pill("状态", "/st status " + username, "查看玩家状态", Messages.TEXT_SECONDARY));
+        actions.add(Messages.pill("规则", "/st rules", "查看路由规则", Messages.TEXT_SECONDARY));
+        actions.add(Messages.pill("重测", "/st check " + username, "重新诊断", Messages.TEXT_SECONDARY));
 
         String consoleHint = (recommendedRoute != null
-                ? "执行切换: /st transfer " + username + " " + recommendedRoute + " · " : "")
-                + "玩家状态: /st status " + username + " · 规则: /st rules";
+                ? "切线: /st transfer " + username + " " + recommendedRoute + " | " : "")
+                + "状态: /st status " + username + " | 规则: /st rules";
         Messages.sendActionBar(source, actions, consoleHint);
-        sendEmpty(source);
     }
 
-    private void showTransferPrecheck(CommandSource source, Player player, String route) {
-        TransferService.Result result = connectionManager.inspectTransfer(player, route, true);
-        sendKeyValue(source, "自动预检", Messages.transferResultBadge(result)
-                .append(Component.text("  " + (result != null ? result.name() : "UNKNOWN"), Messages.MUTED)));
-    }
+    private String renderHistoryFallback(CommandSource source, Player target, UUID uuid,
+                                         Map<String, ServerInfo> servers, String ruleSummary) {
+        sendKeyValue(source, "规则匹配", ruleSummary, Messages.MUTED);
 
-    private Component formatTargetRoute(String route, Map<String, ServerInfo> servers) {
-        ServerInfo info = route != null ? servers.get(route) : null;
-        if (info == null) {
-            return Component.text("/" + route + " ", Messages.DANGER).append(Messages.badge("未配置", Messages.DANGER));
+        String historyRoute = connectionManager.getHistoryRoute(uuid);
+        String finalRoute = historyRoute;
+        boolean fallbackTriggered = false;
+        if (finalRoute != null && !servers.containsKey(finalRoute)
+                && configManager.isTransferTimeoutProtectionEnabled()) {
+            finalRoute = configManager.getFallbackServer();
+            fallbackTriggered = true;
         }
-        return Messages.badge(info.getDisplayName(), Messages.SUCCESS)
-                .append(Component.text(" /" + route + " (" + info.getHost() + ":" + info.getPort() + ")", Messages.INFO));
+
+        if (historyRoute == null) {
+            sendKeyValue(source, "历史线路", "无记录，保持当前", Messages.MUTED);
+            return null;
+        }
+        Component targetVal = fallbackTriggered
+                ? Component.text(historyRoute + " (失效) -> ", Messages.WARNING)
+                        .append(formatTargetWithPrecheck(target, finalRoute, servers))
+                : formatTargetWithPrecheck(target, finalRoute, servers);
+        sendKeyValue(source, "历史线路", targetVal);
+        return finalRoute;
+    }
+
+    private Component formatTargetWithPrecheck(Player player, String route, Map<String, ServerInfo> servers) {
+        ServerInfo info = route != null ? servers.get(route) : null;
+        Component routeComp = info == null
+                ? Component.text("/" + route + " (未配置)", Messages.DANGER)
+                : Component.text(info.getDisplayName() + " (/" + route + ")", Messages.ACCENT);
+        TransferService.Result result = connectionManager.inspectTransfer(player, route, true);
+        return routeComp.append(Component.text(" "))
+                .append(Messages.transferResultBadge(result));
     }
 
     private static String buildGeoSummary(TransferRule.PlayerContext context, String formattedLocation) {
@@ -291,6 +270,6 @@ public final class CheckSubCommand extends AbstractSubCommand {
         if (context.getIsp() != null && !context.getIsp().isBlank()) {
             parts.add(context.getIsp());
         }
-        return parts.isEmpty() ? "未解析" : String.join(" · ", parts);
+        return parts.isEmpty() ? "未解析" : String.join(" ", parts);
     }
 }

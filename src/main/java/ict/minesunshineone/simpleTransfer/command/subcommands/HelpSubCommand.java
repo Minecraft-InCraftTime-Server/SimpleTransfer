@@ -13,7 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 帮助子命令：分组展示可点击命令菜单与悬浮详情
+ * 帮助子命令：简约配色，一行一条命令，无杂点
  */
 public class HelpSubCommand extends AbstractSubCommand {
 
@@ -36,70 +36,47 @@ public class HelpSubCommand extends AbstractSubCommand {
         boolean admin = isAdmin(source);
         boolean interactive = isInteractive(source);
 
-        sendEmpty(source);
-        sendHeader(source, "命令菜单", "别名 /st · /transfer");
+        sendHeader(source, "命令帮助", "/st 或 /transfer");
 
-        sendSection(source, "线路与延迟");
-        showCommand(source, "/st list", "/st list", false,
-                "查看可用线路并一键游戏内切换", "所有人可用", interactive, false);
-        showCommand(source, "/st switch <线路>", "/st switch ", true,
-                "游戏内切换线路（别名 go/to，或直接 /<线路>）", "所有人可用", interactive, false);
-        showCommand(source, "/st ping", "/st ping", false,
-                "查看实时延迟与分位统计", "所有人可用", interactive, false);
-        showCommand(source, "/st enable", "/st enable", false,
-                "开启个人延迟警告与欢迎提示", "所有人可用", interactive, false);
-        showCommand(source, "/st disable", "/st disable", false,
-                "关闭个人延迟警告与欢迎提示", "所有人可用", interactive, false);
+        sendCmdLine(source, "/st list", "查看可用线路", "/st list", false, "所有人可用", interactive);
+        sendCmdLine(source, "/st switch <线路>", "切换线路 (别名 go/to 或 /<线路>)", "/st switch ", true, "所有人可用", interactive);
+        sendCmdLine(source, "/st ping", "查看延迟状态与统计", "/st ping", false, "所有人可用", interactive);
+        sendCmdLine(source, "/st enable | /st disable", "开启或关闭延迟提醒", "/st disable", false, "所有人可用", interactive);
 
         if (admin) {
-            sendSection(source, "管理与诊断", "simpletransfer.admin");
-            showCommand(source, "/st status [玩家]", "/st status", false,
-                    "插件运行总览或查看指定玩家状态", "simpletransfer.admin", interactive, true);
-            showCommand(source, "/st rules [过滤|页码]", "/st rules", false,
-                    "查看路由规则优先级、条件与动作", "simpletransfer.admin", interactive, true);
-            showCommand(source, "/st check [玩家]", "/st check ", true,
-                    "预览玩家登录路由决策（只读诊断）", "simpletransfer.admin", interactive, true);
-            showCommand(source, "/st transfer <玩家> <线路>", "/st transfer ", true,
-                    "手动切换在线玩家或更新离线历史线路", "simpletransfer.admin", interactive, true);
-            showCommand(source, "/st reload [all|config|rules]", "/st reload", false,
-                    "热重载插件配置、路由规则与命令", "simpletransfer.admin", interactive, true);
+            sendDivider(source);
+            sendCmdLine(source, "/st status [玩家]", "查看运行总览或玩家状态", "/st status", false, "simpletransfer.admin", interactive);
+            sendCmdLine(source, "/st rules [过滤|页码]", "查看路由规则", "/st rules", false, "simpletransfer.admin", interactive);
+            sendCmdLine(source, "/st check [玩家]", "预览路由决策 (只读)", "/st check ", true, "simpletransfer.admin", interactive);
+            sendCmdLine(source, "/st transfer <玩家> <线路>", "手动切线或更新离线线路", "/st transfer ", true, "simpletransfer.admin", interactive);
+            sendCmdLine(source, "/st reload [all|config|rules]", "热重载配置与规则", "/st reload", false, "simpletransfer.admin", interactive);
         }
-
-        sendDivider(source);
 
         List<Component> actions = new ArrayList<>();
-        actions.add(Messages.pill("可用线路", "/st list", "查看并一键切换可用优化线路", Messages.ACCENT));
-        actions.add(Messages.suggestPill("快速切线", "/st switch ", "输入线路名称直接切换", Messages.SUCCESS));
-        actions.add(Messages.pill("延迟状态", "/st ping", "查看实时延迟与采样统计", Messages.INFO));
+        actions.add(Messages.pill("可用线路", "/st list", "查看并切换可用线路", Messages.ACCENT));
+        actions.add(Messages.pill("查看延迟", "/st ping", "查看实时延迟", Messages.TEXT_SECONDARY));
         if (admin) {
-            actions.add(Messages.pill("插件总览", "/st status", "查看插件运行状态仪表盘", Messages.WARNING));
+            actions.add(Messages.pill("运行总览", "/st status", "查看插件运行总览", Messages.TEXT_SECONDARY));
         }
 
-        Messages.sendActionBar(source, actions,
-                "快速切线: /st switch <线路>、/transfer <线路> 或 /<线路>");
-        sendEmpty(source);
+        Messages.sendActionBar(source, actions, "快速切线: /st switch <线路> 或 /<线路>");
     }
 
-    private void showCommand(CommandSource source, String usage, String clickCommand, boolean suggestOnly,
-                             String description, String permission, boolean interactive, boolean adminCmd) {
-        Component cmdText = Component.text(usage, adminCmd ? Messages.WARNING : Messages.ACCENT);
+    private void sendCmdLine(CommandSource source, String label, String desc, String clickCommand,
+                             boolean suggestOnly, String note, boolean interactive) {
+        Component cmd = Component.text(label, Messages.ACCENT);
         if (interactive) {
             ClickEvent click = suggestOnly
                     ? ClickEvent.suggestCommand(clickCommand)
                     : ClickEvent.runCommand(clickCommand);
             Component hover = Messages.tooltip(
-                    Component.text(usage, adminCmd ? Messages.WARNING : Messages.ACCENT),
-                    Component.text(description, Messages.TEXT_PRIMARY),
-                    Component.text("权限: ", Messages.MUTED).append(Component.text(permission, Messages.INFO)),
-                    Component.text(suggestOnly ? "点击填入聊天框" : "点击立即执行", Messages.SUCCESS));
-            cmdText = cmdText.clickEvent(click).hoverEvent(HoverEvent.showText(hover));
+                    Component.text(label, Messages.TEXT_PRIMARY),
+                    Component.text(desc + " (" + note + ")", Messages.TEXT_SECONDARY),
+                    Component.text(suggestOnly ? "点击填入聊天框" : "点击立即执行", Messages.ACCENT));
+            cmd = cmd.clickEvent(click).hoverEvent(HoverEvent.showText(hover));
         }
-
-        source.sendMessage(Component.text()
-                .append(Component.text("   "))
-                .append(cmdText)
-                .append(Component.text(" · ", Messages.CHROME))
-                .append(Component.text(description, Messages.TEXT_SECONDARY))
-                .build());
+        source.sendMessage(cmd
+                .append(Component.text(" - ", Messages.CHROME))
+                .append(Component.text(desc, Messages.TEXT_SECONDARY)));
     }
 }

@@ -22,7 +22,6 @@ import java.util.UUID;
 
 /**
  * 管理员转移玩家子命令
- * 支持在线玩家按名称或 UUID 即时切换，以及离线玩家异步历史线路更新
  */
 public class AdminTransferSubCommand extends AbstractSubCommand {
 
@@ -106,37 +105,35 @@ public class AdminTransferSubCommand extends AbstractSubCommand {
         TransferService.Result result = connectionManager.adminTransferPlayer(onlinePlayer, routeName, serverInfo);
 
         if (result == TransferService.Result.SUBMITTED) {
-            Component routeBadge = Messages.badge(serverInfo.getDisplayName() + " /" + routeName, Messages.SUCCESS);
+            Component routeText = Component.text(serverInfo.getDisplayName() + " /" + routeName, Messages.ACCENT);
             if (isInteractive(source)) {
-                routeBadge = routeBadge.hoverEvent(HoverEvent.showText(Messages.tooltip(
-                        Component.text(serverInfo.getDisplayName() + " [" + routeName.toUpperCase(Locale.ROOT) + "]",
-                                Messages.ACCENT),
-                        Component.text("地址: " + serverInfo.getHost() + ":" + serverInfo.getPort(), Messages.MUTED))));
+                routeText = routeText.hoverEvent(HoverEvent.showText(Messages.tooltip(
+                        Component.text(serverInfo.getDisplayName() + " (/" + routeName + ")", Messages.TEXT_PRIMARY),
+                        Component.text("地址 " + serverInfo.getHost() + ":" + serverInfo.getPort(), Messages.MUTED))));
             }
             source.sendMessage(Messages.line(Component.text()
-                    .append(Component.text("✓ ", Messages.SUCCESS))
-                    .append(Component.text("已向 ", Messages.TEXT_SECONDARY))
+                    .append(Component.text("已提交切线: ", Messages.SUCCESS))
                     .append(Component.text(playerName, Messages.TEXT_PRIMARY))
-                    .append(Component.text(" 提交切线请求 → ", Messages.TEXT_SECONDARY))
-                    .append(routeBadge)
+                    .append(Component.text(" -> ", Messages.CHROME))
+                    .append(routeText)
                     .build()));
             Messages.sendActionBar(source, List.of(
-                    Messages.pill("玩家状态", "/st status " + playerName, "查看 " + playerName + " 当前状态", Messages.INFO),
-                    Messages.pill("路由诊断", "/st check " + playerName, "查看 " + playerName + " 路由诊断", Messages.ACCENT)),
+                    Messages.pill("状态", "/st status " + playerName, "查看玩家状态", Messages.TEXT_SECONDARY),
+                    Messages.pill("诊断", "/st check " + playerName, "查看路由诊断", Messages.TEXT_SECONDARY)),
                     null);
             return;
         }
 
         sendError(source, Messages.adminTransferResult(playerName, result));
         Messages.sendActionBar(source, List.of(
-                Messages.pill("路由诊断", "/st check " + playerName, "检查 " + playerName + " 无法转移的详细原因", Messages.WARNING),
-                Messages.pill("玩家状态", "/st status " + playerName, "查看 " + playerName + " 完整连接信息", Messages.INFO)),
-                "排查原因: /st check " + playerName);
+                Messages.pill("诊断", "/st check " + playerName, "检查无法转移原因", Messages.ACCENT),
+                Messages.pill("状态", "/st status " + playerName, "查看玩家状态", Messages.TEXT_SECONDARY)),
+                "诊断 /st check " + playerName);
     }
 
     private void handleOfflinePlayerTransfer(CommandSource source, String targetInput, UUID directUuid,
                                              String routeName, ServerInfo serverInfo) {
-        sendInfo(source, "玩家 " + targetInput + " 当前不在线，正在后台更新其历史线路记录...");
+        sendInfo(source, "玩家 " + targetInput + " 不在线，正在后台更新历史线路...");
         String operatorName = source instanceof Player player ? player.getUsername() : "控制台";
 
         runAsync(server, plugin, () -> {
@@ -144,13 +141,12 @@ public class AdminTransferSubCommand extends AbstractSubCommand {
             String usernameToStore;
 
             if (targetUuid != null) {
-                // 仅在数据库存在已知用户名时传递，避免把 36 位 UUID 截断写入用户名列
                 usernameToStore = connectionManager.getLastKnownUsername(targetUuid).orElse(null);
             } else {
                 Optional<UUID> found = connectionManager.findPlayerUuidByName(targetInput);
                 if (found.isEmpty()) {
                     sendAsync(server, plugin, source, Messages.errorLine(
-                            "未找到玩家 " + targetInput + " 的历史线路记录，请确认名称或直接使用 UUID"));
+                            "未找到玩家 " + targetInput + " 的历史线路记录，请确认名称或使用 UUID"));
                     return;
                 }
                 targetUuid = found.get();
@@ -175,17 +171,16 @@ public class AdminTransferSubCommand extends AbstractSubCommand {
                 Component playerLabel = Component.text(displayLabel, Messages.TEXT_PRIMARY);
                 if (isInteractive(source)) {
                     playerLabel = playerLabel.hoverEvent(HoverEvent.showText(Messages.tooltip(
-                            Component.text("离线玩家记录已更新", Messages.SUCCESS),
-                            Component.text("UUID: " + finalUuid, Messages.MUTED))));
+                            Component.text("离线记录已更新", Messages.TEXT_PRIMARY),
+                            Component.text("UUID " + finalUuid, Messages.MUTED))));
                 }
 
                 sendAsync(server, plugin, source, Messages.line(Component.text()
-                        .append(Component.text("✓ ", Messages.SUCCESS))
-                        .append(Component.text("已将离线玩家 ", Messages.TEXT_SECONDARY))
+                        .append(Component.text("已更新离线线路: ", Messages.SUCCESS))
                         .append(playerLabel)
-                        .append(Component.text(" 的历史线路更新为 ", Messages.TEXT_SECONDARY))
-                        .append(Messages.badge(serverInfo.getDisplayName() + " /" + routeName, Messages.ACCENT))
-                        .append(Component.text("，下次登录生效", Messages.MUTED))
+                        .append(Component.text(" -> ", Messages.CHROME))
+                        .append(Component.text(serverInfo.getDisplayName() + " (/" + routeName + ")", Messages.ACCENT))
+                        .append(Component.text(" (下次登录生效)", Messages.MUTED))
                         .build()));
             });
         });
@@ -207,15 +202,15 @@ public class AdminTransferSubCommand extends AbstractSubCommand {
                 pills.add(targetPlayer != null && !targetPlayer.isBlank()
                         ? Messages.pill(info.getDisplayName() + " /" + key,
                                 "/st transfer " + targetPlayer + " " + key,
-                                "转移 " + targetPlayer + " 至 " + info.getDisplayName(), Messages.INFO)
+                                "转移 " + targetPlayer + " 至 " + info.getDisplayName(), Messages.ACCENT)
                         : Messages.suggestPill(info.getDisplayName() + " /" + key,
                                 "/st transfer ",
-                                info.getDescription() + " (" + info.getHost() + ":" + info.getPort() + ")", Messages.INFO));
+                                info.getDescription() + " (" + info.getHost() + ":" + info.getPort() + ")", Messages.TEXT_SECONDARY));
             }
             Messages.sendActionBar(source, pills, null);
         } else {
-            source.sendMessage(Component.text("   可用线路: ", Messages.MUTED)
-                    .append(Component.text(String.join(", ", routes.keySet()), Messages.INFO)));
+            source.sendMessage(Component.text("可用线路 ", Messages.MUTED)
+                    .append(Component.text(String.join(", ", routes.keySet()), Messages.TEXT_SECONDARY)));
         }
     }
 }

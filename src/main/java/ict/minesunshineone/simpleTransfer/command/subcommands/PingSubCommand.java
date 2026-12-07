@@ -20,8 +20,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 延迟查看子命令
- * 玩家查看实时延迟、统计分析与一键切线建议；管理员可查看指定玩家或全服概览
+ * 延迟查看子命令：一行一项，清晰无杂点
  */
 public class PingSubCommand extends AbstractSubCommand {
 
@@ -102,73 +101,64 @@ public class PingSubCommand extends AbstractSubCommand {
         Map<String, ServerInfo> servers = getServers();
         String route = resolveCurrentRoute(target);
         ServerInfo routeInfo = route != null ? servers.get(route) : null;
-        String routeDisplay = routeInfo != null ? routeInfo.getDisplayName() + " (/" + route + ")" : "默认入口";
+        String routeDisplay = routeInfo != null ? routeInfo.getDisplayName() + " /" + route : "默认入口";
         boolean personalMonitorOn = connectionManager.isPingMonitorEnabled(target.getUniqueId());
 
-        sendEmpty(source);
-        sendHeader(source, self ? "延迟状态" : "延迟状态 · " + target.getUsername(),
-                "阈值 " + threshold + "ms");
+        sendHeader(source, self ? "延迟状态" : "延迟状态 - " + target.getUsername(), routeDisplay);
 
-        Component realtimeValue = Component.text()
-                .append(Messages.signalBar(ping))
-                .append(Component.text(" " + Messages.formatPing(ping) + " ", Messages.pingColor(ping)))
-                .append(Messages.badge(Messages.pingTier(ping), Messages.pingColor(ping)))
-                .build();
+        Component realtimeVal = measuring
+                ? Component.text("测量中...", Messages.MUTED)
+                : Component.text(ping + "ms", Messages.pingColor(ping))
+                        .append(Component.text(" (" + Messages.pingTier(ping) + ")", Messages.MUTED));
         if (isInteractive(source)) {
-            realtimeValue = realtimeValue.hoverEvent(HoverEvent.showText(Messages.tooltip(
-                    Component.text("延迟分级标准", Messages.TEXT_PRIMARY),
-                    Component.text("  < 50ms  极佳", Messages.SUCCESS),
-                    Component.text("  < 120ms 良好", Messages.WARNING),
-                    Component.text("  >=120ms 偏高", Messages.DANGER),
-                    Component.text("告警阈值: " + threshold + "ms · 间隔 " + configManager.getCheckInterval() + "s",
+            realtimeVal = realtimeVal.hoverEvent(HoverEvent.showText(Messages.tooltip(
+                    Component.text("<50ms 极佳 / <120ms 良好 / >=120ms 偏高", Messages.TEXT_SECONDARY),
+                    Component.text("告警阈值: " + threshold + "ms (间隔 " + configManager.getCheckInterval() + "s)",
                             Messages.MUTED))));
         }
-        sendKeyValue(source, "实时延迟", realtimeValue);
-
-        Component monitorBadge = !configManager.isPingMonitorEnabled()
-                ? Messages.badge("全局暂停", Messages.MUTED)
-                : Messages.statusDot(personalMonitorOn, "提醒开启", "提醒关闭");
-        sendKeyValue(source, "当前入口", Component.text()
-                .append(Component.text(routeDisplay, routeInfo != null ? Messages.INFO : Messages.TEXT_SECONDARY))
-                .append(Component.text("  ·  ", Messages.CHROME))
-                .append(monitorBadge)
-                .build());
+        sendKeyValue(source, "实时延迟", realtimeVal);
 
         PlayerLatencyMonitor.LatencyStatistics stats = connectionManager.getLatencyStatistics(target.getUniqueId());
         if (stats != null && stats.sampleCount >= 3) {
-            renderAdvancedStats(source, stats);
+            renderAdvancedStats(source, stats, personalMonitorOn);
         } else {
-            renderBasicStatus(source, measuring, isHighPing, stats == null ? 0 : stats.sampleCount);
+            String evalText = measuring ? "等待心跳" : isHighPing ? "高于阈值" : "顺畅";
+            TextColor evalColor = measuring ? Messages.MUTED : isHighPing ? Messages.DANGER : Messages.SUCCESS;
+            int count = stats == null ? 0 : stats.sampleCount;
+            sendKeyValue(source, "连接状态", Component.text(evalText, evalColor)
+                    .append(Component.text(" (样本 " + count + "/3 / " + monitorLabel(personalMonitorOn) + ")", Messages.MUTED)));
         }
 
-        // 高延迟或异常波动时，提供游戏内一键切线建议
         boolean abnormalStats = stats != null && stats.alertStatus != null && !"正常".equals(stats.alertStatus);
         if (self && (isHighPing || abnormalStats)) {
-            source.sendMessage(Component.text("  ⚡ 当前延迟偏高或存在波动，可点击下方线路快速切换", Messages.WARNING));
             sendQuickSwitchRow(target, route, servers);
         }
 
-        sendDivider(source);
-
         List<Component> actions = new ArrayList<>();
         if (self) {
-            actions.add(Messages.pill("刷新测速", "/st ping", "重新读取实时延迟与统计样本", Messages.ACCENT));
-            actions.add(Messages.pill("切换线路", "/st list", "查看并一键切换其他优化线路", Messages.SUCCESS));
+            actions.add(Messages.pill("刷新", "/st ping", "重新读取实时延迟", Messages.TEXT_SECONDARY));
+            actions.add(Messages.pill("切换线路", "/st list", "查看并切换可用线路", Messages.ACCENT));
             actions.add(personalMonitorOn
-                    ? Messages.pill("关闭提醒", "/st disable", "关闭个人延迟告警提醒", Messages.MUTED)
-                    : Messages.pill("开启提醒", "/st enable", "重新开启个人延迟告警提醒", Messages.WARNING));
+                    ? Messages.pill("关闭提醒", "/st disable", "关闭个人延迟提醒", Messages.TEXT_SECONDARY)
+                    : Messages.pill("开启提醒", "/st enable", "开启个人延迟提醒", Messages.TEXT_SECONDARY));
         } else {
             String name = target.getUsername();
-            actions.add(Messages.pill("刷新", "/st ping " + name, "刷新 " + name + " 的延迟数据", Messages.ACCENT));
-            actions.add(Messages.pill("玩家状态", "/st status " + name, "查看 " + name + " 的完整连接状态", Messages.INFO));
-            actions.add(Messages.pill("路由诊断", "/st check " + name, "诊断 " + name + " 的登录路由规则", Messages.WARNING));
-            actions.add(Messages.suggestPill("强制切线", "/st transfer " + name + " ", "为 " + name + " 切换线路", Messages.SUCCESS));
+            actions.add(Messages.pill("刷新", "/st ping " + name, "刷新延迟数据", Messages.TEXT_SECONDARY));
+            actions.add(Messages.pill("状态", "/st status " + name, "查看玩家完整状态", Messages.TEXT_SECONDARY));
+            actions.add(Messages.pill("诊断", "/st check " + name, "诊断玩家路由规则", Messages.TEXT_SECONDARY));
+            actions.add(Messages.suggestPill("切线", "/st transfer " + name + " ", "为玩家切换线路", Messages.ACCENT));
         }
 
         Messages.sendActionBar(source, actions,
-                self ? "切换线路: /st switch <线路> 或 /st list · 提醒开关: /st enable | /st disable"
-                        : "诊断: /st check " + target.getUsername() + " · 切线: /st transfer " + target.getUsername() + " <线路>");
-        sendEmpty(source);
+                self ? "切线: /st switch <线路> | 提醒: /st enable / /st disable"
+                        : "诊断: /st check " + target.getUsername() + " | 切线: /st transfer " + target.getUsername() + " <线路>");
+    }
+
+    private String monitorLabel(boolean personalMonitorOn) {
+        if (!configManager.isPingMonitorEnabled()) {
+            return "全局已暂停";
+        }
+        return personalMonitorOn ? "提醒已开启" : "提醒已关闭";
     }
 
     private void sendQuickSwitchRow(Player player, String currentRoute, Map<String, ServerInfo> servers) {
@@ -182,56 +172,30 @@ public class PingSubCommand extends AbstractSubCommand {
             if (quickRoutes.size() >= 3) {
                 break;
             }
-            quickRoutes.add(Messages.pill("切至 " + info.getDisplayName(), "/st switch " + key,
-                    info.getDescription() + " (/st switch " + key + ")", Messages.ACCENT));
+            quickRoutes.add(Messages.pill(info.getDisplayName() + " /" + key, "/st switch " + key,
+                    "点击切换到 " + info.getDisplayName(), Messages.ACCENT));
         }
         if (!quickRoutes.isEmpty()) {
-            Messages.sendActionBar(player, quickRoutes, null);
+            Component line = Component.text("建议切线: ", Messages.WARNING);
+            for (int i = 0; i < quickRoutes.size(); i++) {
+                if (i > 0) {
+                    line = line.append(Component.text(" "));
+                }
+                line = line.append(quickRoutes.get(i));
+            }
+            player.sendMessage(line);
         }
     }
 
-    private void renderAdvancedStats(CommandSource source, PlayerLatencyMonitor.LatencyStatistics stats) {
-        sendSection(source, "滑动窗口分析", stats.sampleCount + "/20 样本");
+    private void renderAdvancedStats(CommandSource source, PlayerLatencyMonitor.LatencyStatistics stats, boolean personalMonitorOn) {
+        sendKeyValue(source, "平均延迟", Component.text(String.format("%.1fms", stats.avgPing), Messages.TEXT_PRIMARY)
+                .append(Component.text(" (最低 " + stats.minPing + "ms / 最高 " + stats.maxPing + "ms)", Messages.MUTED)));
 
-        sendKeyValue(source, "均值范围", Component.text()
-                .append(Component.text(String.format("%.1fms", stats.avgPing), Messages.pingColor(Math.round(stats.avgPing))))
-                .append(Component.text("  (", Messages.CHROME))
-                .append(Component.text(stats.minPing + "ms", Messages.pingColor(stats.minPing)))
-                .append(Component.text(" ~ ", Messages.MUTED))
-                .append(Component.text(stats.maxPing + "ms", Messages.pingColor(stats.maxPing)))
-                .append(Component.text(")", Messages.CHROME))
-                .build());
+        sendKeyValue(source, "网络抖动", Component.text(String.format("±%.1fms", stats.stdDev), Messages.TEXT_PRIMARY)
+                .append(Component.text(String.format(" (波动率 %.1f%%)", stats.coefficientOfVariation * 100), Messages.MUTED)));
 
-        TextColor cvColor;
-        String cvLabel;
-        if (stats.avgPing < 80) {
-            cvColor = stats.coefficientOfVariation < 0.30 ? Messages.SUCCESS
-                    : stats.coefficientOfVariation < 0.60 ? Messages.WARNING : Messages.DANGER;
-            cvLabel = stats.coefficientOfVariation < 0.30 ? "优秀"
-                    : stats.coefficientOfVariation < 0.60 ? "良好" : "波动";
-        } else {
-            cvColor = stats.coefficientOfVariation < 0.20 ? Messages.SUCCESS
-                    : stats.coefficientOfVariation < 0.40 ? Messages.WARNING : Messages.DANGER;
-            cvLabel = stats.coefficientOfVariation < 0.20 ? "稳定"
-                    : stats.coefficientOfVariation < 0.40 ? "一般" : "不稳定";
-        }
-
-        sendKeyValue(source, "抖动评估", Component.text()
-                .append(Component.text(String.format("±%.1fms", stats.stdDev), Messages.TEXT_PRIMARY))
-                .append(Component.text(" · CV ", Messages.MUTED))
-                .append(Component.text(String.format("%.1f%%", stats.coefficientOfVariation * 100), cvColor))
-                .append(Component.text(" "))
-                .append(Messages.badge(cvLabel, cvColor))
-                .build());
-
-        sendKeyValue(source, "分位分布", Component.text()
-                .append(Component.text("P50 ", Messages.MUTED))
-                .append(Component.text(stats.p50 + "ms", Messages.pingColor(stats.p50)))
-                .append(Component.text(" · P95 ", Messages.MUTED))
-                .append(Component.text(stats.p95 + "ms", Messages.pingColor(stats.p95)))
-                .append(Component.text(" · P99 ", Messages.MUTED))
-                .append(Component.text(stats.p99 + "ms", Messages.pingColor(stats.p99)))
-                .build());
+        sendKeyValue(source, "延迟分布", Component.text(
+                "P50 " + stats.p50 + "ms / P95 " + stats.p95 + "ms / P99 " + stats.p99 + "ms", Messages.TEXT_SECONDARY));
 
         String status = stats.alertStatus != null ? stats.alertStatus : "正常";
         TextColor statusColor = switch (status) {
@@ -240,25 +204,8 @@ public class PingSubCommand extends AbstractSubCommand {
             case "严重" -> Messages.DANGER;
             default -> Messages.TEXT_PRIMARY;
         };
-        String icon = switch (status) {
-            case "正常" -> "✓ ";
-            case "警告" -> "⚠ ";
-            case "严重" -> "✘ ";
-            case "不稳定" -> "⚡ ";
-            default -> "• ";
-        };
-        sendKeyValue(source, "连接评估", Component.text(icon + status, statusColor));
-    }
-
-    private void renderBasicStatus(CommandSource source, boolean measuring, boolean isHighPing, int sampleCount) {
-        if (measuring) {
-            sendKeyValue(source, "连接评估", Component.text("○ 等待首次心跳采样...", Messages.MUTED));
-        } else if (isHighPing) {
-            sendKeyValue(source, "连接评估", Component.text("⚠ 实时延迟高于阈值", Messages.DANGER));
-        } else {
-            sendKeyValue(source, "连接评估", Component.text("✓ 当前连接顺畅", Messages.SUCCESS));
-        }
-        source.sendMessage(Component.text("   ⓘ 采样积累中 (" + sampleCount + "/3)，完成后显示均值与分位统计", Messages.MUTED));
+        sendKeyValue(source, "连接状态", Component.text(status, statusColor)
+                .append(Component.text(" (" + monitorLabel(personalMonitorOn) + ")", Messages.MUTED)));
     }
 
     private void renderProxyLatencyOverview(CommandSource source) {
@@ -266,12 +213,10 @@ public class PingSubCommand extends AbstractSubCommand {
         int totalPlayers = players == null ? 0 : players.size();
         int threshold = configManager.getPingThreshold();
 
-        sendEmpty(source);
         sendHeader(source, "全服延迟概览", totalPlayers + " 人在线");
 
         if (totalPlayers == 0) {
             sendInfo(source, "当前没有在线玩家");
-            sendEmpty(source);
             return;
         }
 
@@ -298,15 +243,11 @@ public class PingSubCommand extends AbstractSubCommand {
             sendKeyValue(source, "整体延迟", "暂无有效心跳样本", Messages.MUTED);
         } else {
             long avg = Math.round((double) sum / sampled);
-            sendKeyValue(source, "整体延迟", Component.text()
-                    .append(Messages.signalBar(avg))
-                    .append(Component.text(" 均值 " + avg + "ms", Messages.pingColor(avg)))
-                    .append(Component.text(" (" + min + "~" + max + "ms · 告警 " + highPingPlayers.size() + " 人)",
-                            Messages.MUTED))
-                    .build());
+            sendKeyValue(source, "整体延迟", Component.text(avg + "ms", Messages.pingColor(avg))
+                    .append(Component.text(" (范围 " + min + "~" + max + "ms / 告警 " + highPingPlayers.size() + " 人)",
+                            Messages.MUTED)));
         }
 
-        sendSection(source, "各线路分布");
         for (Map.Entry<String, ServerInfo> entry : getServers().entrySet()) {
             String route = entry.getKey();
             ServerInfo info = entry.getValue();
@@ -324,35 +265,24 @@ public class PingSubCommand extends AbstractSubCommand {
                 }
             }
             long routeAvg = routeSampled > 0 ? Math.round((double) routePingSum / routeSampled) : -1;
-            source.sendMessage(Component.text()
-                    .append(Component.text("   ◆ ", routeCount > 0 ? Messages.ACCENT : Messages.CHROME))
-                    .append(Component.text(info.getDisplayName(), Messages.TEXT_PRIMARY))
-                    .append(Component.text(" (/" + route + ")  ", Messages.MUTED))
-                    .append(Component.text(routeCount + "人", Messages.TEXT_SECONDARY))
-                    .append(Component.text(" · 均值 ", Messages.MUTED))
+            source.sendMessage(Component.text(info.getDisplayName() + " (/" + route + "): ", Messages.MUTED)
+                    .append(Component.text(routeCount + " 人 / ", Messages.TEXT_SECONDARY))
                     .append(Component.text(routeSampled > 0 ? routeAvg + "ms" : "-",
-                            routeSampled > 0 ? Messages.pingColor(routeAvg) : Messages.MUTED))
-                    .build());
+                            routeSampled > 0 ? Messages.pingColor(routeAvg) : Messages.MUTED)));
         }
 
         if (!highPingPlayers.isEmpty()) {
             highPingPlayers.sort(Comparator.comparingLong(Player::getPing).reversed());
-            sendSection(source, "高延迟关注", "超过 " + threshold + "ms");
             for (int i = 0; i < Math.min(3, highPingPlayers.size()); i++) {
                 Player p = highPingPlayers.get(i);
                 long pPing = p.getPing();
                 String r = connectionManager.findConnectedRoute(p);
-                source.sendMessage(Component.text()
-                        .append(Component.text("   ⚠ ", Messages.WARNING))
-                        .append(Component.text(p.getUsername(), Messages.TEXT_PRIMARY))
-                        .append(Component.text(" · " + pPing + "ms", Messages.pingColor(pPing)))
-                        .append(Component.text(" · 入口 " + (r == null ? "默认" : r), Messages.MUTED))
-                        .build());
+                source.sendMessage(Component.text("高延迟: " + p.getUsername() + " ", Messages.WARNING)
+                        .append(Component.text(pPing + "ms", Messages.pingColor(pPing)))
+                        .append(Component.text(" (" + (r == null ? "默认" : "/" + r) + ")", Messages.MUTED)));
             }
         }
 
-        sendDivider(source);
-        Messages.sendActionBar(source, List.of(), "查看单人详情: /st ping <玩家> · 查看状态: /st status <玩家>");
-        sendEmpty(source);
+        Messages.sendActionBar(source, List.of(), "单人: /st ping <玩家> | 状态: /st status <玩家>");
     }
 }

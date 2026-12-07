@@ -9,8 +9,9 @@ import ict.minesunshineone.simpleTransfer.connection.TransferService;
 import ict.minesunshineone.simpleTransfer.message.Messages;
 import ict.minesunshineone.simpleTransfer.model.ServerInfo;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.event.HoverEvent;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -56,8 +57,8 @@ public final class SwitchSubCommand extends AbstractSubCommand {
     public void execute(CommandSource source, String[] args) {
         if (!(source instanceof Player player)) {
             sendError(source, "此命令仅支持玩家在游戏内执行");
-            source.sendMessage(Component.text("   管理员请使用: ", Messages.MUTED)
-                    .append(Component.text("/st transfer <玩家> <线路>", Messages.INFO)));
+            source.sendMessage(Component.text("管理员请使用: ", Messages.MUTED)
+                    .append(Component.text("/st transfer <玩家> <线路>", Messages.ACCENT)));
             return;
         }
 
@@ -67,7 +68,7 @@ public final class SwitchSubCommand extends AbstractSubCommand {
         }
 
         if (args.length == 0) {
-            sendRoutePicker(player, "请选择要切换的优化线路");
+            sendRoutePicker(player, "选择线路");
             return;
         }
 
@@ -88,33 +89,36 @@ public final class SwitchSubCommand extends AbstractSubCommand {
         Map<String, ServerInfo> servers = getServers();
 
         if (heading != null) {
-            sendInfo(player, heading);
+            sendHeader(player, heading, "点击直接切换");
         }
 
-        List<Component> pills = new ArrayList<>();
+        int shown = 0;
         for (Map.Entry<String, ServerInfo> entry : servers.entrySet()) {
             String key = entry.getKey();
             ServerInfo info = entry.getValue();
             if (!canUseRoute(player, info) || key.equals(currentRoute)) {
                 continue;
             }
-            if (pills.size() >= 6) {
+            if (shown >= 6) {
                 break;
             }
-            pills.add(Messages.pill(info.getDisplayName() + " /" + key, "/st switch " + key,
-                    Messages.tooltip(
-                            Component.text(info.getDisplayName() + " (" + key + ")", Messages.ACCENT),
-                            Component.text(info.getDescription(), Messages.TEXT_SECONDARY),
-                            Component.text("▸ 点击立即切换到此线路", Messages.SUCCESS)),
-                    Messages.ACCENT));
+            String desc = info.getDescription() != null ? info.getDescription() : "";
+            Component line = Component.text(info.getDisplayName(), Messages.TEXT_PRIMARY)
+                    .append(Component.text(" (/" + key + ")", Messages.ACCENT));
+            if (!desc.isBlank() && !desc.equals(info.getDisplayName())) {
+                line = line.append(Component.text(" - " + desc, Messages.TEXT_SECONDARY));
+            }
+            line = line.clickEvent(ClickEvent.runCommand("/st switch " + key))
+                    .hoverEvent(HoverEvent.showText(Messages.tooltip(
+                            Component.text(info.getDisplayName() + " (/" + key + ")", Messages.TEXT_PRIMARY),
+                            Component.text("点击切换: /st switch " + key, Messages.ACCENT))));
+            player.sendMessage(line);
+            shown++;
         }
 
-        if (pills.isEmpty()) {
+        if (shown == 0) {
             Messages.sendActionBar(player, List.of(
                     Messages.pill("查看全部线路", "/st list", "查看完整线路列表", Messages.ACCENT)), null);
-            return;
         }
-        pills.add(Messages.pill("完整列表", "/st list", "打开详细线路列表", Messages.MUTED));
-        Messages.sendActionBar(player, pills, null);
     }
 }

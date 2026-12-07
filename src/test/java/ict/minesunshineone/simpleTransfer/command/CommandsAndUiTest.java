@@ -289,15 +289,11 @@ class CommandsAndUiTest {
         when(player.hasPermission("simpletransfer.group.vip")).thenReturn(false);
         when(connections.getCurrentRoute(id)).thenReturn("dx");
 
-        when(server.getAllPlayers()).thenReturn(List.of(player));
-        when(connections.findConnectedRoute(player)).thenReturn("dx");
-        // /st list preserves LinkedHashMap order (dx before bgp), hides vip, and offers click-to-switch /st switch bgp
+        // /st list preserves LinkedHashMap order (dx before bgp), omits player counts, hides vip, and offers click-to-switch
         mainCommand.execute(invocation(player, "list"));
-        verify(server, times(1)).getAllPlayers();
-        verify(connections, times(1)).findConnectedRoute(player);
         List<Component> listMsgs = captureMessages(player);
-        assertTrue(flattenText(listMsgs).contains("1人"));
         String listOut = flattenText(listMsgs);
+        assertFalse(listOut.contains("1人"));
         assertTrue(listOut.indexOf("/dx") >= 0 && listOut.indexOf("/bgp") > listOut.indexOf("/dx"));
         assertFalse(listOut.contains("/vip"));
         assertTrue(listMsgs.stream().anyMatch(c -> hasClickEvent(c, ClickEvent.Action.RUN_COMMAND, "/st switch bgp")));
@@ -527,6 +523,8 @@ class CommandsAndUiTest {
         Player player = mock(Player.class);
         when(player.getUniqueId()).thenReturn(id);
         when(player.getUsername()).thenReturn("Steve");
+        when(player.getPing()).thenReturn(24L);
+        when(player.getRemoteAddress()).thenReturn(new java.net.InetSocketAddress("114.80.166.240", 54321));
         when(player.isActive()).thenReturn(true);
         when(connections.isFloodgatePlayer(id)).thenReturn(false);
         when(connections.isPingMonitorEnabled(id)).thenReturn(true);
@@ -551,7 +549,11 @@ class CommandsAndUiTest {
         scheduledWelcome.get().run();
 
         List<Component> welcomeMsgs = captureMessages(player);
-        assertTrue(flattenText(welcomeMsgs).contains("Steve"));
+        String welcomeText = flattenText(welcomeMsgs);
+        assertTrue(welcomeText.contains("Steve"));
+        assertTrue(welcomeText.contains("114.80.166.240"));
+        assertTrue(welcomeText.contains("24ms"));
+        assertTrue(welcomeText.contains("/dx"));
         assertTrue(welcomeMsgs.stream().anyMatch(c -> hasClickEvent(c, ClickEvent.Action.RUN_COMMAND, "/st list")));
 
         Logger mockLogger = mock(Logger.class);

@@ -15,32 +15,34 @@ import java.util.Arrays;
 import java.util.List;
 
 /**
- * SimpleTransfer 统一视觉设计系统与组件工厂
+ * SimpleTransfer 简约视觉组件工厂
+ * 配色克制：白/灰为主，单一强调色，仅状态与延迟使用语义色，无多余装饰符号
  */
 public final class Messages {
 
-    // ========== 品牌与语义色板（保留公开常量名以兼容外部调用方） ==========
-    public static final TextColor ACCENT = TextColor.color(0x38BDF8);          // 品牌主色：晴空青
-    public static final TextColor BRAND_SECONDARY = TextColor.color(0x818CF8); // 品牌辅色：柔和靛蓝
-    public static final TextColor SUCCESS = TextColor.color(0x34D399);         // 成功/极佳：翡翠绿
-    public static final TextColor WARNING = TextColor.color(0xFBBF24);         // 警告/良好：暖琥珀
-    public static final TextColor DANGER = TextColor.color(0xF87171);          // 错误/偏高：珊瑚红
-    public static final TextColor INFO = TextColor.color(0x7DD3FC);            // 技术信息：冰蓝
+    // ========== 克制色板（保留公开常量名以兼容外部调用方） ==========
+    public static final TextColor ACCENT = TextColor.color(0x7DD3FC);          // 唯一主色：柔冰青
+    public static final TextColor BRAND_SECONDARY = TextColor.color(0x94A3B8); // 辅助灰
+    public static final TextColor SUCCESS = TextColor.color(0x6EE7B7);         // 正常/低延迟
+    public static final TextColor WARNING = TextColor.color(0xFCD34D);         // 提醒/中延迟
+    public static final TextColor DANGER = TextColor.color(0xFCA5A5);          // 错误/高延迟
+    public static final TextColor INFO = TextColor.color(0xCBD5E1);            // 浅银白
     public static final TextColor TEXT_PRIMARY = TextColor.color(0xF1F5F9);    // 主正文：柔白
-    public static final TextColor TEXT_SECONDARY = TextColor.color(0xCBD5E1);  // 次正文：冷浅灰
-    public static final TextColor MUTED = TextColor.color(0x64748B);           // 元信息：板岩灰
-    public static final TextColor CHROME = TextColor.color(0x334155);          // 分隔线/括号：深板岩
+    public static final TextColor TEXT_SECONDARY = TextColor.color(0x94A3B8);  // 次正文：浅灰
+    public static final TextColor MUTED = TextColor.color(0x64748B);           // 键名/元信息：灰
+    public static final TextColor CHROME = TextColor.color(0x475569);          // 分隔线/括号：暗灰
 
     private static final Component PREFIX = Component.text()
+            .append(Component.text("[", CHROME))
             .append(Component.text("ST", ACCENT, TextDecoration.BOLD))
-            .append(Component.text(" › ", CHROME))
+            .append(Component.text("] ", CHROME))
             .build();
-    private static final Component DIVIDER = Component.text("━━━━━━━━━━━━━━━━━━━━━━━━━━━━", CHROME);
+    private static final Component DIVIDER = Component.text("──────────────────────────", CHROME);
 
     private Messages() {
     }
 
-    // ========== 基础消息方法（向后兼容） ==========
+    // ========== 基础消息方法 ==========
 
     public static Component line(Component content) {
         return Component.text().append(PREFIX).append(content).build();
@@ -56,7 +58,7 @@ public final class Messages {
                 Component.text("点击执行: ", MUTED).append(Component.text(command, ACCENT))), ACCENT);
     }
 
-    // ========== 布局与交互组件 ==========
+    // ========== 简约布局与交互组件 ==========
 
     public static boolean isInteractive(CommandSource source) {
         return source instanceof Player;
@@ -68,16 +70,12 @@ public final class Messages {
 
     public static Component header(String title, String subtitle) {
         TextComponent.Builder builder = Component.text()
-                .append(Component.text("━━ ", CHROME))
-                .append(Component.text("ST", ACCENT, TextDecoration.BOLD))
-                .append(Component.text(" · ", MUTED))
+                .append(PREFIX)
                 .append(Component.text(title, TEXT_PRIMARY, TextDecoration.BOLD));
         if (subtitle != null && !subtitle.isBlank()) {
-            builder.append(Component.text(" (", CHROME))
-                    .append(Component.text(subtitle, MUTED))
-                    .append(Component.text(")", CHROME));
+            builder.append(Component.text(" (" + subtitle + ")", MUTED));
         }
-        return builder.append(Component.text(" ━━━━━━", CHROME)).build();
+        return builder.build();
     }
 
     public static Component divider() {
@@ -90,17 +88,16 @@ public final class Messages {
 
     public static Component section(String title, String meta) {
         TextComponent.Builder builder = Component.text()
-                .append(Component.text(" ▸ ", ACCENT))
-                .append(Component.text(title, TEXT_SECONDARY, TextDecoration.BOLD));
+                .append(Component.text(title, MUTED));
         if (meta != null && !meta.isBlank()) {
-            builder.append(Component.text("  " + meta, MUTED));
+            builder.append(Component.text(" (" + meta + ")", CHROME));
         }
         return builder.build();
     }
 
     public static Component kv(String key, Component value) {
         return Component.text()
-                .append(Component.text("   " + key + " ", MUTED))
+                .append(Component.text(key + ": ", MUTED))
                 .append(value)
                 .build();
     }
@@ -119,14 +116,14 @@ public final class Messages {
 
     public static Component statusDot(boolean active, String onLabel, String offLabel) {
         return active
-                ? Component.text("● " + onLabel, SUCCESS)
-                : Component.text("○ " + offLabel, DANGER);
+                ? Component.text(onLabel, SUCCESS)
+                : Component.text(offLabel, MUTED);
     }
 
     public static Component pill(String label, String runCommand, String hoverText, TextColor color) {
         return pill(label, runCommand, tooltip(
                 Component.text(hoverText, TEXT_PRIMARY),
-                Component.text("点击执行 " + runCommand, color)), color);
+                Component.text(runCommand, ACCENT)), color);
     }
 
     public static Component pill(String label, String runCommand, Component hover, TextColor color) {
@@ -138,7 +135,7 @@ public final class Messages {
     public static Component suggestPill(String label, String suggestCommand, String hoverText, TextColor color) {
         return suggestPill(label, suggestCommand, tooltip(
                 Component.text(hoverText, TEXT_PRIMARY),
-                Component.text("点击填充 " + suggestCommand, color)), color);
+                Component.text(suggestCommand, ACCENT)), color);
     }
 
     public static Component suggestPill(String label, String suggestCommand, Component hover, TextColor color) {
@@ -167,48 +164,45 @@ public final class Messages {
         return builder.build();
     }
 
-    /**
-     * 底部快捷操作栏：玩家渲染可点击胶囊，控制台降级为可读命令提示
-     */
     public static void sendActionBar(CommandSource source, List<Component> actions, String consoleHint) {
         if (isInteractive(source)) {
             if (actions == null || actions.isEmpty()) {
                 return;
             }
-            TextComponent.Builder bar = Component.text().append(Component.text("  "));
+            TextComponent.Builder bar = Component.text();
             for (int i = 0; i < actions.size(); i++) {
                 if (i > 0) {
-                    bar.append(Component.text("  "));
+                    bar.append(Component.text(" "));
                 }
                 bar.append(actions.get(i));
             }
             source.sendMessage(bar.build());
         } else if (consoleHint != null && !consoleHint.isBlank()) {
-            source.sendMessage(Component.text("  提示: ", MUTED).append(Component.text(consoleHint, TEXT_SECONDARY)));
+            source.sendMessage(Component.text(consoleHint, MUTED));
         }
     }
 
-    // ========== 语义单行提示 ==========
+    // ========== 单行提示 ==========
 
     public static Component successLine(String message) {
-        return line(Component.text("✓ ", SUCCESS).append(Component.text(message, TEXT_PRIMARY)));
+        return line(Component.text(message, SUCCESS));
     }
 
     public static Component warnLine(String message) {
-        return line(Component.text("⚠ ", WARNING).append(Component.text(message, WARNING)));
+        return line(Component.text(message, WARNING));
     }
 
     public static Component errorLine(String message) {
-        return line(Component.text("✘ ", DANGER).append(Component.text(message, DANGER)));
+        return line(Component.text(message, DANGER));
     }
 
     public static Component infoLine(String message) {
-        return line(Component.text("ⓘ ", INFO).append(Component.text(message, TEXT_SECONDARY)));
+        return line(Component.text(message, TEXT_SECONDARY));
     }
 
     public static void sendUsageError(CommandSource source, String message, String usage, String suggestCommand) {
         source.sendMessage(errorLine(message));
-        Component usageComponent = Component.text(usage, INFO);
+        Component usageComponent = Component.text(usage, ACCENT);
         if (isInteractive(source) && suggestCommand != null) {
             usageComponent = usageComponent
                     .clickEvent(ClickEvent.suggestCommand(suggestCommand))
@@ -216,10 +210,10 @@ public final class Messages {
                             Component.text("点击填充命令模板", TEXT_PRIMARY),
                             Component.text(suggestCommand, ACCENT))));
         }
-        source.sendMessage(Component.text("   用法: ", MUTED).append(usageComponent));
+        source.sendMessage(Component.text("用法: ", MUTED).append(usageComponent));
     }
 
-    // ========== 延迟分级与可视化 ==========
+    // ========== 延迟分级 ==========
 
     public static TextColor pingColor(long ping) {
         if (ping < 0) {
@@ -264,7 +258,7 @@ public final class Messages {
         return Component.text("▮", DANGER).append(Component.text("▯▯▯▯", CHROME));
     }
 
-    // ========== 转移结果反馈与语义徽章 ==========
+    // ========== 转移结果反馈 ==========
 
     public static String transferResult(TransferService.Result result) {
         return switch (result) {
@@ -295,38 +289,35 @@ public final class Messages {
             return badge("未知", MUTED);
         }
         return switch (result) {
-            case SUBMITTED -> badge("✓ 预检通过", SUCCESS);
-            case ALREADY_CONNECTED -> badge("● 已在该线路", INFO);
-            case BUSY -> badge("⚠ 转移中/冷却", WARNING);
-            case UNSUPPORTED -> badge("✘ 版本不支持", DANGER);
-            case DENIED -> badge("✘ 缺少权限", DANGER);
-            case UNAVAILABLE -> badge("✘ 线路不可用", DANGER);
-            case FAILED -> badge("✘ 提交失败", DANGER);
+            case SUBMITTED -> badge("预检通过", SUCCESS);
+            case ALREADY_CONNECTED -> badge("已在该线路", TEXT_SECONDARY);
+            case BUSY -> badge("转移中/冷却", WARNING);
+            case UNSUPPORTED -> badge("版本不支持", DANGER);
+            case DENIED -> badge("缺少权限", DANGER);
+            case UNAVAILABLE -> badge("线路不可用", DANGER);
+            case FAILED -> badge("提交失败", DANGER);
         };
     }
 
-    /**
-     * 统一渲染玩家游戏内主动切线的非 SUBMITTED 结果反馈与后续快捷操作
-     */
     public static void sendPlayerSwitchFeedback(Player player, String routeName, TransferService.Result result) {
         switch (result) {
             case SUBMITTED -> { }
             case ALREADY_CONNECTED -> {
                 player.sendMessage(infoLine(transferResult(result)));
                 sendActionBar(player, List.of(
-                        pill("切换其他线路", "/st list", "浏览并切换到其他优化线路", ACCENT),
-                        pill("查看延迟", "/st ping", "查看当前线路实时延迟与统计", SUCCESS)), null);
+                        pill("切换线路", "/st list", "查看并切换到其他线路", ACCENT),
+                        pill("查看延迟", "/st ping", "查看实时延迟与统计", TEXT_SECONDARY)), null);
             }
             case BUSY, FAILED -> {
                 player.sendMessage(warnLine(transferResult(result)));
                 sendActionBar(player, List.of(
-                        pill("重试切换", "/st switch " + routeName, "重新尝试切换到 " + routeName, WARNING),
-                        pill("可用线路", "/st list", "查看其他可用线路", ACCENT)), null);
+                        pill("重试", "/st switch " + routeName, "重新切换到 " + routeName, ACCENT),
+                        pill("可用线路", "/st list", "查看其他可用线路", TEXT_SECONDARY)), null);
             }
             case DENIED, UNAVAILABLE -> {
                 player.sendMessage(errorLine(transferResult(result)));
                 sendActionBar(player, List.of(
-                        pill("查看可用线路", "/st list", "重新选择有权限的可用线路", ACCENT)), null);
+                        pill("可用线路", "/st list", "选择其他可用线路", ACCENT)), null);
             }
             case UNSUPPORTED -> player.sendMessage(errorLine(transferResult(result)));
         }

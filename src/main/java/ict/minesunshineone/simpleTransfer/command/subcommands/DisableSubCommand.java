@@ -6,7 +6,6 @@ import ict.minesunshineone.simpleTransfer.command.AbstractSubCommand;
 import ict.minesunshineone.simpleTransfer.config.ConfigManager;
 import ict.minesunshineone.simpleTransfer.connection.PlayerConnectionManager;
 import ict.minesunshineone.simpleTransfer.message.Messages;
-import net.kyori.adventure.text.Component;
 
 import java.util.List;
 
@@ -39,20 +38,15 @@ public class DisableSubCommand extends AbstractSubCommand {
         boolean alreadyDisabled = !connectionManager.isPingMonitorEnabled(player.getUniqueId());
         connectionManager.setPingMonitorEnabled(player.getUniqueId(), false);
 
-        sendEmpty(source);
         if (alreadyDisabled) {
-            sendInfo(source, "您的延迟监控提醒已处于关闭状态");
+            sendInfo(source, "延迟提醒已处于关闭状态");
         } else {
-            source.sendMessage(Messages.line(
-                    Component.text("○ ", Messages.WARNING)
-                            .append(Component.text("已关闭个人延迟监控与登录欢迎提示", Messages.TEXT_PRIMARY))));
-            sendKeyValue(source, "说明", "您不会再收到高延迟警告，但仍可随时使用 /st switch 或 /st list 切换线路", Messages.MUTED);
+            sendInfo(source, "已关闭延迟提醒与欢迎提示，仍可随时 /st switch 切线");
         }
 
         Messages.sendActionBar(source, List.of(
-                Messages.pill("可用线路", "/st list", "浏览并手动切换优化线路", Messages.ACCENT),
-                Messages.pill("查看延迟", "/st ping", "手动查看当前实时延迟", Messages.INFO),
-                Messages.pill("重新开启", "/st enable", "重新开启个人延迟监控与欢迎提示", Messages.SUCCESS)), null);
-        sendEmpty(source);
+                Messages.pill("线路", "/st list", "查看可用线路", Messages.TEXT_SECONDARY),
+                Messages.pill("延迟", "/st ping", "查看实时延迟", Messages.TEXT_SECONDARY),
+                Messages.pill("开提醒", "/st enable", "重新开启延迟提醒", Messages.ACCENT)), null);
     }
 }
