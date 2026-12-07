@@ -14,6 +14,8 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 
+import java.util.concurrent.CompletableFuture;
+
 public final class PlayerConnectionListener {
     private static final short PRIORITY_EARLY = 32;
     private static final short PRIORITY_LAST = -64;
@@ -32,13 +34,21 @@ public final class PlayerConnectionListener {
     @Subscribe(priority = PRIORITY_EARLY)
     public EventTask onPostLogin(PostLoginEvent event) {
         Player player = event.getPlayer();
-        return EventTask.resumeWhenComplete(logins.processPlayerLogin(player).handle((result, error) -> {
-            if (error == null && result != null && player.isActive()
-                    && result.getFinalState() == PlayerLoginMiddleware.LoginState.REJECTED) {
-                player.disconnect(formatRejectReason(result.getRejectReason()));
+        CompletableFuture<Void> flow = logins.processPlayerLogin(player).thenCompose(result -> {
+            if (result == null || !player.isActive()) {
+                return CompletableFuture.completedFuture(null);
             }
-            return null;
-        }));
+            if (result.getFinalState() == PlayerLoginMiddleware.LoginState.REJECTED) {
+                player.disconnect(formatRejectReason(result.getRejectReason()));
+                return CompletableFuture.completedFuture(null);
+            }
+            if (result.getFinalState() == PlayerLoginMiddleware.LoginState.TRANSFERRING) {
+                CompletableFuture<Void> transferFuture = connections.awaitTransferCompletion(player);
+                return transferFuture != null ? transferFuture : CompletableFuture.completedFuture(null);
+            }
+            return CompletableFuture.completedFuture(null);
+        }).handle((ignored, error) -> null);
+        return EventTask.resumeWhenComplete(flow);
     }
 
     @Subscribe(priority = PRIORITY_EARLY)

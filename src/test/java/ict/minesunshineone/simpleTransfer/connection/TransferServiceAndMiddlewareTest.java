@@ -338,4 +338,73 @@ class TransferServiceAndMiddlewareTest {
         verify(mockMiddleware).onPlayerDisconnect(player);
         verify(connections).onPlayerDisconnect(player);
     }
+
+    @Test
+    void loginTransferAwaitsTerminalStateToAvoidRedundantInitialBackendConnect() {
+        UUID id = UUID.randomUUID();
+        lenient().when(config.getTransferServers()).thenReturn(sampleServers());
+        lenient().when(config.getMinProtocolVersion()).thenReturn(766);
+        lenient().when(config.getTransferTimeout()).thenReturn(4000);
+        lenient().when(player.getUniqueId()).thenReturn(id);
+        lenient().when(player.getUsername()).thenReturn("Steve");
+        lenient().when(player.isActive()).thenReturn(true);
+        lenient().when(player.getProtocolVersion()).thenReturn(ProtocolVersion.MINECRAFT_1_20_5);
+        lenient().when(player.getHandshakeIntent()).thenReturn(HandshakeIntent.LOGIN);
+        lenient().when(player.getVirtualHost()).thenReturn(Optional.of(InetSocketAddress.createUnresolved("bgp.example.top", 25565)));
+        lenient().when(ipDetector.isFloodgatePlayer(id)).thenReturn(false);
+        lenient().when(failures.isServerRecentlyFailed(id, "dx")).thenReturn(false);
+
+        AtomicReference<Runnable> timeoutCallback = new AtomicReference<>();
+        when(proxy.getScheduler()).thenReturn(scheduler);
+        when(scheduler.buildTask(any(), any(Runnable.class))).thenAnswer(inv -> {
+            timeoutCallback.set(inv.getArgument(1));
+            return taskBuilder;
+        });
+        when(taskBuilder.delay(anyLong(), any(TimeUnit.class))).thenReturn(taskBuilder);
+        when(taskBuilder.schedule()).thenReturn(scheduledTask);
+
+        TransferService service = new TransferService(new Object(), proxy, LOGGER, config, routes, ipDetector, failures);
+
+        // No active transfer -> completes immediately
+        assertTrue(service.awaitTransferCompletion(player).isDone());
+
+        // 1. Active transfer stays pending until client disconnects
+        assertEquals(TransferService.Result.SUBMITTED, service.transfer(player, "dx", true));
+        CompletableFuture<Void> waitDisconnect = service.awaitTransferCompletion(player);
+        assertFalse(waitDisconnect.isDone());
+        service.onDisconnect(player);
+        assertTrue(waitDisconnect.isDone());
+
+        // 2. Cancelled PreTransferEvent completes wait immediately so player proceeds to backend
+        assertEquals(TransferService.Result.SUBMITTED, service.transfer(player, "dx", false));
+        CompletableFuture<Void> waitCancel = service.awaitTransferCompletion(player);
+        assertFalse(waitCancel.isDone());
+        ArgumentCaptor<InetSocketAddress> addrCaptor = ArgumentCaptor.forClass(InetSocketAddress.class);
+        verify(player, times(2)).transferToHost(addrCaptor.capture());
+        PreTransferEvent denied = new PreTransferEvent(player, addrCaptor.getValue());
+        denied.setResult(PreTransferEvent.TransferResult.denied());
+        service.onPreTransfer(denied);
+        assertTrue(waitCancel.isDone());
+
+        // 3. Timeout expiration completes wait so player falls back to backend without hanging
+        assertEquals(TransferService.Result.SUBMITTED, service.transfer(player, "dx", false));
+        CompletableFuture<Void> waitTimeout = service.awaitTransferCompletion(player);
+        assertFalse(waitTimeout.isDone());
+        timeoutCallback.get().run();
+        assertTrue(waitTimeout.isDone());
+
+        // 4. PlayerConnectionListener awaits transfer completion when middleware returns TRANSFERRING
+        PlayerLoginMiddleware mockMiddleware = mock(PlayerLoginMiddleware.class);
+        CompletableFuture<Void> transferBarrier = new CompletableFuture<>();
+        when(mockMiddleware.processPlayerLogin(player)).thenReturn(
+                CompletableFuture.completedFuture(new PlayerLoginMiddleware.LoginResult(
+                        PlayerLoginMiddleware.LoginState.TRANSFERRING, null)));
+        when(connections.awaitTransferCompletion(player)).thenReturn(transferBarrier);
+
+        PlayerConnectionListener listener = new PlayerConnectionListener(proxy, connections, mockMiddleware, playerMessages);
+        EventTask task = listener.onPostLogin(new PostLoginEvent(player));
+        assertNotNull(task);
+        verify(connections).awaitTransferCompletion(player);
+        transferBarrier.complete(null);
+    }
 }

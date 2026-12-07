@@ -20,6 +20,7 @@ import java.time.Duration;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -88,6 +89,26 @@ public final class TransferService {
             return false;
         }
         return true;
+    }
+
+    /**
+     * 返回当前转移请求进入终态（客户端断开、被取消、超时或停机）时完成的 Future，
+     * 供登录阶段非阻塞等待，避免在转移发包期间多余连接一次后端子服。
+     */
+    public CompletableFuture<Void> awaitTransferCompletion(Player player) {
+        if (player == null) {
+            return CompletableFuture.completedFuture(null);
+        }
+        UUID uuid = player.getUniqueId();
+        Request existing = requests.get(uuid);
+        if (existing == null || existing.player != player) {
+            return CompletableFuture.completedFuture(null);
+        }
+        if (!player.isActive()) {
+            finish(uuid, existing, RequestState.DISCONNECTED);
+            return CompletableFuture.completedFuture(null);
+        }
+        return existing.completion;
     }
 
     public Result inspect(Player player, String route, boolean automatic) {
@@ -217,6 +238,7 @@ public final class TransferService {
         } while (!request.state.compareAndSet(previous, terminal));
         requests.remove(uuid, request);
         request.releaseTimeout(terminal != RequestState.EXPIRED);
+        request.completion.complete(null);
         return true;
     }
 
@@ -276,6 +298,7 @@ public final class TransferService {
         private final boolean automatic;
         private final AtomicReference<RequestState> state = new AtomicReference<>(RequestState.PENDING);
         private final AtomicReference<ScheduledTask> timeout = new AtomicReference<>();
+        private final CompletableFuture<Void> completion = new CompletableFuture<>();
 
         private Request(Player player, String route, String displayName, InetSocketAddress address, boolean automatic) {
             this.player = player;
