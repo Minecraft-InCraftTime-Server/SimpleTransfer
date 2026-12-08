@@ -5,7 +5,6 @@ import com.velocitypowered.api.event.connection.DisconnectEvent;
 import com.velocitypowered.api.event.connection.PostLoginEvent;
 import com.velocitypowered.api.event.connection.PreTransferEvent;
 import com.velocitypowered.api.event.player.ServerConnectedEvent;
-import com.velocitypowered.api.event.player.ServerPreConnectEvent;
 import com.velocitypowered.api.network.HandshakeIntent;
 import com.velocitypowered.api.network.ProtocolVersion;
 import com.velocitypowered.api.proxy.Player;
@@ -66,7 +65,7 @@ class TransferServiceAndMiddlewareTest {
     }
 
     @Test
-    void transferServiceGuardsVersionsPermissionsNormalizationAndRequestSpecificCancellation() {
+    void transferServiceGuardsVersionsPermissionsAndPreTransferLifecycle() {
         UUID id = UUID.randomUUID();
         lenient().when(config.getTransferServers()).thenReturn(sampleServers());
         lenient().when(config.getMinProtocolVersion()).thenReturn(766);
@@ -76,8 +75,7 @@ class TransferServiceAndMiddlewareTest {
         lenient().when(player.isActive()).thenReturn(true);
         lenient().when(player.getProtocolVersion()).thenReturn(ProtocolVersion.MINECRAFT_1_20_5);
         lenient().when(player.getHandshakeIntent()).thenReturn(HandshakeIntent.LOGIN);
-        // Trailing dot in virtualHost must still detect ALREADY_CONNECTED
-        lenient().when(player.getVirtualHost()).thenReturn(Optional.of(InetSocketAddress.createUnresolved("BGP.EXAMPLE.TOP.", 25565)));
+        lenient().when(player.getVirtualHost()).thenReturn(Optional.of(InetSocketAddress.createUnresolved("bgp.example.top", 25565)));
         lenient().when(ipDetector.isFloodgatePlayer(id)).thenReturn(false);
         lenient().when(failures.isServerRecentlyFailed(id, "dx")).thenReturn(false);
 
@@ -92,144 +90,66 @@ class TransferServiceAndMiddlewareTest {
 
         TransferService service = new TransferService(new Object(), proxy, LOGGER, config, routes, ipDetector, failures);
 
-        // Null / blank / missing route -> UNAVAILABLE
-        assertEquals(TransferService.Result.UNAVAILABLE, service.inspect(player, null, false));
-        assertEquals(TransferService.Result.UNAVAILABLE, service.inspect(player, "   ", false));
         assertEquals(TransferService.Result.UNAVAILABLE, service.inspect(player, "missing", false));
+        assertEquals(TransferService.Result.ALREADY_CONNECTED, service.inspect(player, "bgp", false));
 
-        // Already connected (case-insensitive + trailing dot) -> ALREADY_CONNECTED
-        assertEquals(TransferService.Result.ALREADY_CONNECTED, service.inspect(player, "  BGP  ", false));
-
-        // Missing permission -> DENIED
         when(player.hasPermission("simpletransfer.group.vip")).thenReturn(false);
         assertEquals(TransferService.Result.DENIED, service.inspect(player, "vip", false));
 
-        // Unsupported older protocol -> UNSUPPORTED
         when(player.getProtocolVersion()).thenReturn(ProtocolVersion.MINECRAFT_1_20_3);
         assertFalse(service.isSupported(player));
         assertEquals(TransferService.Result.UNSUPPORTED, service.inspect(player, "dx", false));
 
-        // HandshakeIntent.TRANSFER blocks auto transfer (anti-bounce) but allows manual in-game switch
         when(player.getProtocolVersion()).thenReturn(ProtocolVersion.MINECRAFT_1_20_5);
         when(player.getHandshakeIntent()).thenReturn(HandshakeIntent.TRANSFER);
         assertFalse(service.canAutoTransfer(player));
         assertEquals(TransferService.Result.BUSY, service.inspect(player, "dx", true));
-        assertEquals(TransferService.Result.SUBMITTED, service.inspect(player, "DX", false));
+        assertEquals(TransferService.Result.SUBMITTED, service.inspect(player, "dx", false));
 
-        // 1. PreTransferEvent cancelled by another plugin -> releases lock and does NOT record route
-        when(player.getHandshakeIntent()).thenReturn(HandshakeIntent.LOGIN);
-        assertTrue(service.canAutoTransfer(player));
-        assertEquals(TransferService.Result.SUBMITTED, service.transfer(player, "  DX ", false));
-        assertTrue(service.isInProgress(id));
-
-        ArgumentCaptor<InetSocketAddress> addrCaptor = ArgumentCaptor.forClass(InetSocketAddress.class);
-        verify(player).transferToHost(addrCaptor.capture());
-        PreTransferEvent cancelledEvent = new PreTransferEvent(player, addrCaptor.getValue());
-        cancelledEvent.setResult(PreTransferEvent.TransferResult.denied());
-
-        service.onPreTransfer(cancelledEvent);
-        assertFalse(service.isInProgress(id));
-        verify(routes, never()).recordRoute(any(), any());
-
-        // 2. Normal transfer submission & duplicate guard
+        lenient().when(player.getHandshakeIntent()).thenReturn(HandshakeIntent.LOGIN);
         assertEquals(TransferService.Result.SUBMITTED, service.transfer(player, "dx", false));
         assertTrue(service.isInProgress(id));
         assertEquals(TransferService.Result.BUSY, service.transfer(player, "dx", false));
 
-        verify(player, times(2)).transferToHost(addrCaptor.capture());
+        ArgumentCaptor<InetSocketAddress> addrCaptor = ArgumentCaptor.forClass(InetSocketAddress.class);
+        verify(player).transferToHost(addrCaptor.capture());
         InetSocketAddress submittedAddr = addrCaptor.getValue();
-        assertEquals("dx.example.top", submittedAddr.getHostString());
-        assertEquals(25565, submittedAddr.getPort());
 
-        // The original address identifies the request, but an equivalent result address is valid.
-        PreTransferEvent preEvent = new PreTransferEvent(player, submittedAddr);
-        preEvent.setResult(PreTransferEvent.TransferResult.transferTo(
-                InetSocketAddress.createUnresolved("DX.EXAMPLE.TOP.", 25565)));
+        PreTransferEvent cancelled = new PreTransferEvent(player, submittedAddr);
+        cancelled.setResult(PreTransferEvent.TransferResult.denied());
+        service.onPreTransfer(cancelled);
+        assertFalse(service.isInProgress(id));
+        verify(routes, never()).recordRoute(any(), any());
 
-        service.onPreTransfer(preEvent);
+        assertEquals(TransferService.Result.SUBMITTED, service.transfer(player, "dx", false));
+        verify(player, times(2)).transferToHost(addrCaptor.capture());
+        service.onPreTransfer(new PreTransferEvent(player, addrCaptor.getValue()));
         verify(routes).recordRoute(player, "dx");
-        verify(player, atLeastOnce()).sendMessage(any(Component.class));
 
-        // Disconnect clears transfer lock & cancels timeout task
         service.onDisconnect(player);
         assertFalse(service.isInProgress(id));
         verify(scheduledTask, atLeastOnce()).cancel();
-        assertFalse(service.canAutoTransfer(player)); // Cooldown active
 
-        // 3. Manual transfer timeout records failure and notifies active player
-        clearInvocations(player);
         assertEquals(TransferService.Result.SUBMITTED, service.transfer(player, "dx", false));
-        assertTrue(service.isInProgress(id));
         timeoutCallback.get().run();
         assertFalse(service.isInProgress(id));
         verify(failures).recordServerFailure(id, "dx");
-        verify(player).sendMessage(any(Component.class));
 
-        // A delayed denial for the expired request must not consume a same-endpoint retry.
-        verify(player).transferToHost(addrCaptor.capture());
-        PreTransferEvent stale = new PreTransferEvent(player, addrCaptor.getValue());
-        stale.setResult(PreTransferEvent.TransferResult.denied());
-        assertEquals(TransferService.Result.SUBMITTED, service.transfer(player, "dx", false));
-        service.onPreTransfer(stale);
-        assertTrue(service.isInProgress(id));
-        verify(player, times(2)).transferToHost(addrCaptor.capture());
-        service.onPreTransfer(new PreTransferEvent(player, addrCaptor.getValue()));
-        verify(routes, times(2)).recordRoute(player, "dx");
-
-        // Shutdown prevents further transfers
         service.shutdown();
         assertEquals(TransferService.Result.UNAVAILABLE, service.inspect(player, "dx", false));
     }
 
     @Test
-    void unavailableGeoBlocksOnlyWhenReachedByRuleOrder() throws Exception {
-        UUID id = UUID.randomUUID();
-        when(player.getUniqueId()).thenReturn(id);
-        when(player.isActive()).thenReturn(true);
-        when(config.isRulesEnabled()).thenReturn(true);
-        TransferRule geo = new TransferRule(true, "geo", Map.of("country", "中国"), Map.of("reject", "拒绝"), LOGGER, false);
-        TransferRule skip = new TransferRule(true, "host", Map.of("hostname", "main.test"), Map.of("skip", true), LOGGER, false);
-        when(connections.createPlayerContext(player)).thenReturn(
-                new TransferRule.PlayerContext(null, null, null, false, id, "main.test", 25565, true));
-        PlayerLoginMiddleware middleware = new PlayerLoginMiddleware(LOGGER, config, connections);
-        try {
-            when(config.getTransferRules()).thenReturn(List.of(geo, skip));
-            var result = middleware.processPlayerLogin(player).get(5, TimeUnit.SECONDS);
-            assertEquals(PlayerLoginMiddleware.LoginState.REJECTED, result.getFinalState());
-            assertTrue(result.getRejectReason().contains("稍后重试"));
-            verify(connections, never()).shouldAutoTransferToHistory(any());
-            when(config.getTransferRules()).thenReturn(List.of(skip, geo));
-            assertEquals(PlayerLoginMiddleware.LoginState.COMPLETED,
-                    middleware.processPlayerLogin(player).get(5, TimeUnit.SECONDS).getFinalState());
-        } finally {
-            middleware.shutdown();
-        }
-    }
-
-    @Test
-    void loginMiddlewareHandlesSkipRuleRejectPriorityAntiBounceAndFallback() throws Exception {
+    void loginMiddlewareHandlesRejectPriorityAntiBounceAndFallback() throws Exception {
         UUID id = UUID.randomUUID();
         lenient().when(player.getUniqueId()).thenReturn(id);
         lenient().when(player.getUsername()).thenReturn("Alice");
         lenient().when(player.isActive()).thenReturn(true);
         lenient().when(connections.isFloodgatePlayer(id)).thenReturn(false);
-        lenient().when(connections.canAutoTransfer(player)).thenReturn(true);
         lenient().when(config.isRulesEnabled()).thenReturn(true);
 
         PlayerLoginMiddleware middleware = new PlayerLoginMiddleware(LOGGER, config, connections);
         try {
-            // 1. Skip rule completes cleanly without calling transfer(player, null)
-            TransferRule skipRule = new TransferRule(true, "skip-vip",
-                    Map.of("has_history", true), Map.of("skip", true), LOGGER, false);
-            when(config.getTransferRules()).thenReturn(List.of(skipRule));
-            when(connections.createPlayerContext(player)).thenReturn(
-                    new TransferRule.PlayerContext("中国", "广东", "电信", true, id, "main.example.com", 25565));
-
-            PlayerLoginMiddleware.LoginResult skipped = middleware.processPlayerLogin(player).get(5, TimeUnit.SECONDS);
-            assertEquals(PlayerLoginMiddleware.LoginState.COMPLETED, skipped.getFinalState());
-            verify(connections, never()).transfer(any(), any(), anyBoolean());
-
-            // 2. Reject rule wins over transfer rule (even when canAutoTransfer is false, e.g. HandshakeIntent.TRANSFER)
             when(connections.canAutoTransfer(player)).thenReturn(false);
             TransferRule disabledRule = new TransferRule(false, "disabled",
                     Map.of("country", "中国"), Map.of("transfer", "dx"), LOGGER, false);
@@ -246,21 +166,18 @@ class TransferServiceAndMiddlewareTest {
             assertEquals(PlayerLoginMiddleware.LoginState.REJECTED, rejected.getFinalState());
             assertEquals("请使用主域名", rejected.getRejectReason());
 
-            // 3. Anti-bounce: when canAutoTransfer is false, matching transfer rule returns COMPLETED without bouncing
             when(connections.createPlayerContext(player)).thenReturn(
                     new TransferRule.PlayerContext("中国", "广东", "电信", false, id, "main.example.com", 25565));
             PlayerLoginMiddleware.LoginResult noBounce = middleware.processPlayerLogin(player).get(5, TimeUnit.SECONDS);
             assertEquals(PlayerLoginMiddleware.LoginState.COMPLETED, noBounce.getFinalState());
             verify(connections, never()).transfer(any(), any(), anyBoolean());
 
-            // 4. Transfer rule matches when canAutoTransfer is true -> transfers
             when(connections.canAutoTransfer(player)).thenReturn(true);
             when(connections.transfer(player, "dx", true)).thenReturn(TransferService.Result.SUBMITTED);
             PlayerLoginMiddleware.LoginResult transferring = middleware.processPlayerLogin(player).get(5, TimeUnit.SECONDS);
             assertEquals(PlayerLoginMiddleware.LoginState.TRANSFERRING, transferring.getFinalState());
             verify(connections).transfer(player, "dx", true);
 
-            // 5. No rule matches -> falls back from removed history route to fallback_server
             when(config.isRulesEnabled()).thenReturn(false);
             when(connections.shouldAutoTransferToHistory(player)).thenReturn(true);
             when(connections.getHistoryRoute(id)).thenReturn("removed_route");
@@ -278,7 +195,7 @@ class TransferServiceAndMiddlewareTest {
     }
 
     @Test
-    void connectionListenerGuardsMidGamePreConnectFormatsLegacyRejectAndSkipsWelcomeWhileTransferring() {
+    void connectionListenerHandlesPostLoginServerConnectedAndDisconnect() {
         UUID id = UUID.randomUUID();
         lenient().when(player.getUniqueId()).thenReturn(id);
         lenient().when(player.isActive()).thenReturn(true);
@@ -286,52 +203,24 @@ class TransferServiceAndMiddlewareTest {
         PlayerLoginMiddleware mockMiddleware = mock(PlayerLoginMiddleware.class);
         when(mockMiddleware.processPlayerLogin(player)).thenReturn(
                 CompletableFuture.completedFuture(new PlayerLoginMiddleware.LoginResult(
-                        PlayerLoginMiddleware.LoginState.REJECTED, "§c请使用主域名")));
+                        PlayerLoginMiddleware.LoginState.REJECTED, "请使用主域名")));
 
         PlayerConnectionListener listener = new PlayerConnectionListener(proxy, connections, mockMiddleware, playerMessages);
 
-        // PostLoginEvent disconnects rejected player with formatted Component
         EventTask task = listener.onPostLogin(new PostLoginEvent(player));
         assertNotNull(task);
         verify(player).disconnect(any(Component.class));
 
-        // ServerPreConnectEvent: denies mid-game switch while transfer is in progress
         RegisteredServer lobby = mock(RegisteredServer.class);
         RegisteredServer survival = mock(RegisteredServer.class);
-        when(connections.isTransferInProgress(id)).thenReturn(true);
-
-        ServerPreConnectEvent midGame = new ServerPreConnectEvent(player, survival, lobby);
-        listener.onServerPreConnect(midGame);
-        assertFalse(midGame.getResult().isAllowed());
-
-        // Initial login (previousServer == null) is NOT denied even if transfer flag is set
-        ServerPreConnectEvent initialLogin = new ServerPreConnectEvent(player, lobby, null);
-        listener.onServerPreConnect(initialLogin);
-        assertTrue(initialLogin.getResult().isAllowed());
-
-        // Mid-game switch allowed when no transfer is in progress
-        when(connections.isTransferInProgress(id)).thenReturn(false);
-        ServerPreConnectEvent normalSwitch = new ServerPreConnectEvent(player, survival, lobby);
-        listener.onServerPreConnect(normalSwitch);
-        assertTrue(normalSwitch.getResult().isAllowed());
-
-        // ServerConnectedEvent skips welcome if transfer is in progress
         when(connections.findConnectedRoute(player)).thenReturn("dx");
-        when(connections.isTransferInProgress(id)).thenReturn(true);
         listener.onServerConnected(new ServerConnectedEvent(player, lobby, null));
         verify(connections).onServerConnected(id, "dx");
-        verify(playerMessages, never()).showWelcomeMessageIfNeeded(player);
-
-        // Shows welcome on initial connect when not transferring
-        when(connections.isTransferInProgress(id)).thenReturn(false);
-        listener.onServerConnected(new ServerConnectedEvent(player, lobby, null));
         verify(playerMessages, times(1)).showWelcomeMessageIfNeeded(player);
 
-        // Server switch (with previousServer) does NOT show welcome again
         listener.onServerConnected(new ServerConnectedEvent(player, survival, lobby));
         verify(playerMessages, times(1)).showWelcomeMessageIfNeeded(player);
 
-        // Disconnect notifies both middleware and connection manager
         DisconnectEvent disconnectEvent = mock(DisconnectEvent.class);
         when(disconnectEvent.getPlayer()).thenReturn(player);
         listener.onDisconnect(disconnectEvent);

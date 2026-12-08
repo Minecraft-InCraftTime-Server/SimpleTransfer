@@ -12,12 +12,10 @@ import com.velocitypowered.api.scheduler.ScheduledTask;
 import ict.minesunshineone.simpleTransfer.config.ConfigManager;
 import ict.minesunshineone.simpleTransfer.message.Messages;
 import ict.minesunshineone.simpleTransfer.model.ServerInfo;
-import net.kyori.adventure.text.format.NamedTextColor;
 import org.slf4j.Logger;
 
 import java.net.InetSocketAddress;
 import java.time.Duration;
-import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -36,8 +34,6 @@ public final class TransferService {
             return this != PENDING && this != ACCEPTED;
         }
     }
-
-    private static final long DEFAULT_TIMEOUT_MS = 4000L;
 
     private final Object plugin;
     private final ProxyServer proxy;
@@ -63,39 +59,23 @@ public final class TransferService {
     }
 
     public boolean isSupported(Player player) {
-        ProtocolVersion version = player.getProtocolVersion();
-        return version != null
-                && version.compareTo(ProtocolVersion.MINECRAFT_1_20_5) >= 0
-                && version.getProtocol() >= config.getMinProtocolVersion()
-                && !ipDetector.isFloodgatePlayer(player.getUniqueId());
+        return !ipDetector.isFloodgatePlayer(player.getUniqueId())
+                && player.getProtocolVersion().compareTo(ProtocolVersion.MINECRAFT_1_20_5) >= 0
+                && player.getProtocolVersion().getProtocol() >= config.getMinProtocolVersion();
     }
 
     public boolean canAutoTransfer(Player player) {
-        if (stopped || !player.isActive() || player.getHandshakeIntent() == HandshakeIntent.TRANSFER) {
-            return false;
-        }
-        UUID uuid = player.getUniqueId();
-        return cooldowns.getIfPresent(uuid) == null && !isInProgress(uuid) && isSupported(player);
+        return !stopped && player.isActive() && isSupported(player) && !isInProgress(player.getUniqueId())
+                && cooldowns.getIfPresent(player.getUniqueId()) == null
+                && player.getHandshakeIntent() != HandshakeIntent.TRANSFER;
     }
 
     public boolean isInProgress(UUID uuid) {
-        Request existing = uuid == null ? null : requests.get(uuid);
-        if (existing == null) {
-            return false;
-        }
-        if (!existing.player.isActive()) {
-            finish(uuid, existing, RequestState.DISCONNECTED);
-            return false;
-        }
-        return true;
+        return requests.containsKey(uuid);
     }
 
     public Result inspect(Player player, String route, boolean automatic) {
-        String normalizedRoute = normalizeRoute(route);
-        if (player == null || normalizedRoute == null) {
-            return Result.UNAVAILABLE;
-        }
-        return inspect(player, normalizedRoute, automatic, config.getTransferServers().get(normalizedRoute));
+        return inspect(player, route, automatic, config.getTransferServers().get(route));
     }
 
     private Result inspect(Player player, String route, boolean automatic, ServerInfo target) {
@@ -108,62 +88,43 @@ public final class TransferService {
         if (target.requiresPermission() && !player.hasPermission(target.getPermission())) {
             return Result.DENIED;
         }
-        InetSocketAddress virtualHost = player.getVirtualHost().orElse(null);
-        if (virtualHost != null && isSameHostPort(
-                virtualHost.getHostString(), virtualHost.getPort(), target.getHost(), target.getPort())) {
+        if (player.getVirtualHost().filter(address -> address.getHostString().equalsIgnoreCase(target.getHost())
+                && address.getPort() == target.getPort()).isPresent()) {
             return Result.ALREADY_CONNECTED;
         }
         UUID uuid = player.getUniqueId();
-        if (isInProgress(uuid)) {
+        if (automatic && (!canAutoTransfer(player) || failures.isServerRecentlyFailed(uuid, route))) {
             return Result.BUSY;
         }
-        if (automatic && (cooldowns.getIfPresent(uuid) != null
-                || player.getHandshakeIntent() == HandshakeIntent.TRANSFER
-                || failures.isServerRecentlyFailed(uuid, route))) {
+        if (isInProgress(uuid)) {
             return Result.BUSY;
         }
         return Result.SUBMITTED;
     }
 
     public Result transfer(Player player, String route, boolean automatic) {
-        String normalizedRoute = normalizeRoute(route);
-        if (player == null || normalizedRoute == null) {
-            return Result.UNAVAILABLE;
-        }
-        ServerInfo target = config.getTransferServers().get(normalizedRoute);
-        Result result = inspect(player, normalizedRoute, automatic, target);
+        ServerInfo target = config.getTransferServers().get(route);
+        Result result = inspect(player, route, automatic, target);
         if (result != Result.SUBMITTED) {
             return result;
         }
         UUID uuid = player.getUniqueId();
         InetSocketAddress address = InetSocketAddress.createUnresolved(target.getHost(), target.getPort());
-        Request request = new Request(player, normalizedRoute, target.getDisplayName(), address, automatic);
-        Request existing = requests.putIfAbsent(uuid, request);
-        if (existing != null) {
-            if (!existing.player.isActive()) {
-                finish(uuid, existing, RequestState.DISCONNECTED);
-                existing = requests.putIfAbsent(uuid, request);
-            }
-            if (existing != null) {
-                return Result.BUSY;
-            }
+        Request request = new Request(player, route, address);
+        if (requests.putIfAbsent(uuid, request) != null) {
+            return Result.BUSY;
         }
         if (stopped || !player.isActive()) {
             finish(uuid, request, RequestState.STOPPED);
             return Result.UNAVAILABLE;
         }
         try {
-            long timeoutMs = config.getTransferTimeout();
             ScheduledTask timeout = proxy.getScheduler().buildTask(plugin, () -> {
                 if (finish(uuid, request, RequestState.EXPIRED) && player.isActive()) {
-                    failures.recordServerFailure(uuid, normalizedRoute);
+                    failures.recordServerFailure(uuid, route);
                     logger.warn("玩家 {} 的转移请求未完成断开，已解除转移锁", player.getUsername());
-                    if (!request.automatic) {
-                        Messages.send(player, "切换到「" + request.displayName + "」超时，已恢复当前连接，请稍后重试。",
-                                NamedTextColor.YELLOW);
-                    }
                 }
-            }).delay(timeoutMs > 0 ? timeoutMs : DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS).schedule();
+            }).delay(config.getTransferTimeout(), TimeUnit.MILLISECONDS).schedule();
             request.attachTimeout(timeout);
             if (request.state.get().isTerminal()) {
                 return Result.UNAVAILABLE;
@@ -172,7 +133,7 @@ public final class TransferService {
             return Result.SUBMITTED;
         } catch (Exception exception) {
             finish(uuid, request, RequestState.FAILED);
-            logger.error("玩家 {} 转移到线路 {} 失败", player.getUsername(), normalizedRoute, exception);
+            logger.error("玩家 {} 转移到线路 {} 失败", player.getUsername(), route, exception);
             return Result.FAILED;
         }
     }
@@ -182,8 +143,6 @@ public final class TransferService {
         Player player = event.player();
         UUID uuid = player.getUniqueId();
         Request request = requests.get(uuid);
-        // Velocity retains the object passed to transferToHost as originalAddress. Each
-        // submission creates a fresh address, including retries to the exact same endpoint.
         if (request == null || request.player != player || request.address != event.originalAddress()) {
             return;
         }
@@ -193,7 +152,7 @@ public final class TransferService {
         }
         PreTransferEvent.TransferResult result = event.getResult();
         InetSocketAddress destination = result.address();
-        if (!result.isAllowed() || (destination != null && !isSameEndpoint(destination, request.address))) {
+        if (!result.isAllowed() || (destination != null && !destination.equals(request.address))) {
             finish(uuid, request, RequestState.CANCELLED);
             return;
         }
@@ -201,9 +160,9 @@ public final class TransferService {
             return;
         }
         routes.recordRoute(player, request.route);
-        cooldowns.put(uuid, Boolean.TRUE);
+        cooldowns.put(uuid, true);
         ServerInfo target = config.getTransferServers().get(request.route);
-        String display = target == null ? request.displayName : target.getDisplayName();
+        String display = target == null ? request.route : target.getDisplayName();
         Messages.send(player, "开始切换到「" + display + "」，客户端将重新连接。", Messages.SUCCESS);
     }
 
@@ -231,58 +190,20 @@ public final class TransferService {
     public void shutdown() {
         stopped = true;
         requests.forEach((uuid, request) -> finish(uuid, request, RequestState.STOPPED));
-        requests.clear();
         cooldowns.invalidateAll();
-    }
-
-    private static String normalizeRoute(String route) {
-        if (route == null) {
-            return null;
-        }
-        String trimmed = route.trim();
-        return trimmed.isEmpty() ? null : trimmed.toLowerCase(Locale.ROOT);
-    }
-
-    private static boolean isSameEndpoint(InetSocketAddress left, InetSocketAddress right) {
-        return left == right || (left != null && right != null
-                && isSameHostPort(left.getHostString(), left.getPort(), right.getHostString(), right.getPort()));
-    }
-
-    private static boolean isSameHostPort(String hostA, int portA, String hostB, int portB) {
-        if (portA != portB) {
-            return false;
-        }
-        String normalizedA = stripTrailingDots(hostA);
-        String normalizedB = stripTrailingDots(hostB);
-        return normalizedA != null && normalizedB != null && normalizedA.equalsIgnoreCase(normalizedB);
-    }
-
-    private static String stripTrailingDots(String host) {
-        if (host == null) {
-            return null;
-        }
-        int end = host.length();
-        while (end > 0 && host.charAt(end - 1) == '.') {
-            end--;
-        }
-        return end == host.length() ? host : host.substring(0, end);
     }
 
     private static final class Request {
         private final Player player;
         private final String route;
-        private final String displayName;
         private final InetSocketAddress address;
-        private final boolean automatic;
         private final AtomicReference<RequestState> state = new AtomicReference<>(RequestState.PENDING);
         private final AtomicReference<ScheduledTask> timeout = new AtomicReference<>();
 
-        private Request(Player player, String route, String displayName, InetSocketAddress address, boolean automatic) {
+        private Request(Player player, String route, InetSocketAddress address) {
             this.player = player;
             this.route = route;
-            this.displayName = displayName != null ? displayName : route;
             this.address = address;
-            this.automatic = automatic;
         }
 
         private void attachTimeout(ScheduledTask task) {
