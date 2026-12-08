@@ -16,6 +16,7 @@ import org.slf4j.LoggerFactory;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -32,12 +33,28 @@ class PlayerIPDetectorAndRouteManagerTest {
     @Mock Player player;
 
     @Test
-    void detectsDomesticOverseasAndLanIpInfoAndCleansUpOnDisconnect() throws Exception {
+    void distinguishesMissingDatabaseFromReadyDatabaseWithoutAMatch() throws Exception {
+        PlayerIPDetector detector = new PlayerIPDetector(LOGGER, config, geoIP);
+        when(player.isActive()).thenReturn(true);
+        when(player.getUniqueId()).thenReturn(UUID.randomUUID());
+        when(player.getRemoteAddress()).thenReturn(new InetSocketAddress(InetAddress.getByName("8.8.8.8"), 12345));
+        when(geoIP.isAvailable()).thenReturn(false, true);
+        TransferRule rule = new TransferRule(true, "country", Map.of("country", "中国"), Map.of("skip", true), LOGGER, false);
+        detector.detectIPInfo(player);
+        assertEquals(TransferRule.Match.GEO_UNAVAILABLE, rule.evaluate(detector.createPlayerContext(player)));
+        detector.detectIPInfo(player);
+        assertEquals(TransferRule.Match.NO, rule.evaluate(detector.createPlayerContext(player)));
+    }
+
+    @Test
+    void detectsDomesticOverseasLanAndLinkLocalIpInfoAndCleansUpOnDisconnect() throws Exception {
         PlayerIPDetector detector = new PlayerIPDetector(LOGGER, config, geoIP);
         UUID cnId = UUID.randomUUID();
         UUID usId = UUID.randomUUID();
         UUID lanId = UUID.randomUUID();
+        UUID linkLocalId = UUID.randomUUID();
 
+        // China Telecom IP
         InetAddress cnAddr = InetAddress.getByName("114.114.114.114");
         when(player.getUniqueId()).thenReturn(cnId);
         when(player.getRemoteAddress()).thenReturn(new InetSocketAddress(cnAddr, 12345));
@@ -63,6 +80,7 @@ class PlayerIPDetectorAndRouteManagerTest {
         assertNull(detector.getPlayerISP(cnId));
         assertNull(detector.createPlayerContext(player));
 
+        // Overseas IP
         InetAddress usAddr = InetAddress.getByName("8.8.8.8");
         when(player.getUniqueId()).thenReturn(usId);
         when(player.getRemoteAddress()).thenReturn(new InetSocketAddress(usAddr, 12345));
@@ -71,6 +89,7 @@ class PlayerIPDetectorAndRouteManagerTest {
         assertTrue(detector.isForeignPlayer(usId));
         assertEquals("海外", detector.getPlayerISP(usId));
 
+        // Loopback / LAN IP
         InetAddress lanAddr = InetAddress.getByName("127.0.0.1");
         when(player.getUniqueId()).thenReturn(lanId);
         when(player.getRemoteAddress()).thenReturn(new InetSocketAddress(lanAddr, 12345));
@@ -79,11 +98,24 @@ class PlayerIPDetectorAndRouteManagerTest {
         assertEquals("局域网", detector.getPlayerISP(lanId));
         assertFalse(detector.isForeignPlayer(lanId));
 
+        // Link-local IP
+        InetAddress linkLocalAddr = InetAddress.getByName("169.254.1.10");
+        when(player.getUniqueId()).thenReturn(linkLocalId);
+        when(player.getRemoteAddress()).thenReturn(new InetSocketAddress(linkLocalAddr, 12345));
+        when(geoIP.lookup(linkLocalAddr)).thenReturn(null);
+        detector.detectIPInfo(player);
+        assertEquals("局域网", detector.getPlayerISP(linkLocalId));
+
+        // Floodgate not on classpath -> false
         assertFalse(detector.isFloodgatePlayer(cnId));
+        assertFalse(detector.isFloodgatePlayer(null));
+
+        detector.shutdown();
+        assertNull(detector.getPlayerISP(usId));
     }
 
     @Test
-    void routeManagerCachesAndPersistsRoutes(@TempDir Path tempDir) throws Exception {
+    void routeManagerCachesPersistsAndSupportsAsyncLookups(@TempDir Path tempDir) throws Exception {
         ConfigManager realConfig = new ConfigManager(LOGGER, tempDir);
         DatabaseManager db = new DatabaseManager(LOGGER, tempDir, realConfig);
         PlayerRouteManager routeManager = new PlayerRouteManager(LOGGER, realConfig, db);
@@ -94,18 +126,23 @@ class PlayerIPDetectorAndRouteManagerTest {
 
             assertFalse(routeManager.hasHistoryRoute(alice));
             assertNull(routeManager.getCurrentRoute(alice));
+            assertNull(routeManager.getHistoryRouteAsync(alice).get(5, TimeUnit.SECONDS));
 
             routeManager.recordRoute(player, "dx");
             assertEquals("dx", routeManager.getCurrentRoute(alice));
             assertEquals("dx", routeManager.getHistoryRoute(alice));
+            assertEquals("dx", routeManager.getHistoryRouteAsync(alice).get(5, TimeUnit.SECONDS));
             assertTrue(routeManager.hasHistoryRoute(alice));
 
+            // Offline update persists to DB and updates cache
             UUID bob = UUID.randomUUID();
             Boolean updated = routeManager.updateOfflineRoute(bob, "bgp", "Bob", "Console").get(5, TimeUnit.SECONDS);
             assertTrue(updated);
             assertEquals("bgp", routeManager.getHistoryRoute(bob));
             assertEquals(Optional.of(bob), routeManager.findPlayerUuidByName("bob"));
+            assertEquals(Optional.of(bob), routeManager.findPlayerUuidByNameAsync("BOB").get(5, TimeUnit.SECONDS));
             assertEquals(Optional.of("Bob"), routeManager.getLastKnownUsername(bob));
+            assertEquals(Optional.of("Bob"), routeManager.getLastKnownUsernameAsync(bob).get(5, TimeUnit.SECONDS));
         } finally {
             routeManager.shutdown();
             db.close();

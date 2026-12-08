@@ -20,7 +20,7 @@ class ServerFailureTrackerTest {
     @Mock ConfigManager config;
 
     @Test
-    void recordsChecksAndClearsFailuresPerPlayerAndRoute() {
+    void recordsChecksAndClearsFailuresCaseInsensitivelyPerPlayerAndRoute() {
         when(config.isTransferTimeoutProtectionEnabled()).thenReturn(true);
         when(config.getFailureMemoryDuration()).thenReturn(300);
 
@@ -28,16 +28,22 @@ class ServerFailureTrackerTest {
         UUID player = UUID.randomUUID();
 
         assertFalse(tracker.isServerRecentlyFailed(player, "dx"));
+        assertFalse(tracker.isServerRecentlyFailed(player, null));
+        assertFalse(tracker.isServerRecentlyFailed(null, "dx"));
 
-        tracker.recordServerFailure(player, "dx");
+        tracker.recordServerFailure(player, "DX");
         tracker.recordServerFailure(player, "lt");
         assertTrue(tracker.isServerRecentlyFailed(player, "dx"));
+        assertTrue(tracker.isServerRecentlyFailed(player, "DX"));
         assertTrue(tracker.isServerRecentlyFailed(player, "lt"));
         assertFalse(tracker.isServerRecentlyFailed(player, "bgp"));
 
         tracker.onServerConnected(player, "dx");
         assertFalse(tracker.isServerRecentlyFailed(player, "dx"));
         assertTrue(tracker.isServerRecentlyFailed(player, "lt"));
+
+        tracker.shutdown();
+        assertFalse(tracker.isServerRecentlyFailed(player, "lt"));
     }
 
     @Test

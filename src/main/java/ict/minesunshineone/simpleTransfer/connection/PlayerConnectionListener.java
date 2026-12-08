@@ -5,22 +5,22 @@ import com.velocitypowered.api.event.Subscribe;
 import com.velocitypowered.api.event.connection.DisconnectEvent;
 import com.velocitypowered.api.event.connection.PostLoginEvent;
 import com.velocitypowered.api.event.player.ServerConnectedEvent;
+import com.velocitypowered.api.event.player.ServerPreConnectEvent;
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ProxyServer;
 import ict.minesunshineone.simpleTransfer.message.PlayerMessages;
 import ict.minesunshineone.simpleTransfer.middleware.PlayerLoginMiddleware;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 
 public final class PlayerConnectionListener {
-    private final ProxyServer proxy;
     private final PlayerConnectionManager connections;
     private final PlayerLoginMiddleware logins;
     private final PlayerMessages messages;
 
     public PlayerConnectionListener(ProxyServer proxy, PlayerConnectionManager connections,
                                     PlayerLoginMiddleware logins, PlayerMessages messages) {
-        this.proxy = proxy;
         this.connections = connections;
         this.logins = logins;
         this.messages = messages;
@@ -29,12 +29,21 @@ public final class PlayerConnectionListener {
     @Subscribe
     public EventTask onPostLogin(PostLoginEvent event) {
         Player player = event.getPlayer();
-        return EventTask.resumeWhenComplete(logins.processPlayerLogin(player).thenAccept(result -> {
-            if (player.isActive() && result.getFinalState() == PlayerLoginMiddleware.LoginState.REJECTED) {
-                String reason = result.getRejectReason();
-                player.disconnect(Component.text(reason == null ? "连接被拒绝" : reason, NamedTextColor.RED));
+        return EventTask.resumeWhenComplete(logins.processPlayerLogin(player).handle((result, error) -> {
+            if (error == null && result != null && player.isActive()
+                    && result.getFinalState() == PlayerLoginMiddleware.LoginState.REJECTED) {
+                player.disconnect(formatRejectReason(result.getRejectReason()));
             }
+            return null;
         }));
+    }
+
+    @Subscribe
+    public void onServerPreConnect(ServerPreConnectEvent event) {
+        // 仅拦截游戏内转移进行中的子服切换；绝不拦截首次进服
+        if (event.getPreviousServer() != null && connections.isTransferInProgress(event.getPlayer().getUniqueId())) {
+            event.setResult(ServerPreConnectEvent.ServerResult.denied());
+        }
     }
 
     @Subscribe
@@ -44,7 +53,7 @@ public final class PlayerConnectionListener {
         if (route != null) {
             connections.onServerConnected(player.getUniqueId(), route);
         }
-        if (event.getPreviousServer().isEmpty()) {
+        if (event.getPreviousServer().isEmpty() && !connections.isTransferInProgress(player.getUniqueId())) {
             messages.showWelcomeMessageIfNeeded(player);
         }
     }
@@ -54,5 +63,14 @@ public final class PlayerConnectionListener {
         Player player = event.getPlayer();
         logins.onPlayerDisconnect(player);
         connections.onPlayerDisconnect(player);
+    }
+
+    private static Component formatRejectReason(String reason) {
+        if (reason == null || reason.isBlank()) {
+            return Component.text("连接被拒绝", NamedTextColor.RED);
+        }
+        return reason.indexOf('§') >= 0
+                ? LegacyComponentSerializer.legacySection().deserialize(reason)
+                : Component.text(reason, NamedTextColor.RED);
     }
 }

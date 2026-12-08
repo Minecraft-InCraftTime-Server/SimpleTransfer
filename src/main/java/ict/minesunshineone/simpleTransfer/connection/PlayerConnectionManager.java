@@ -11,6 +11,7 @@ import org.slf4j.Logger;
 
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -40,24 +41,42 @@ public final class PlayerConnectionManager {
     }
 
     public void initializePlayer(Player player) {
-        if (isFloodgatePlayer(player.getUniqueId())) {
+        if (!player.isActive()) {
             return;
         }
-        routes.initializePlayer(player.getUniqueId(), player.getUsername());
+        UUID uuid = player.getUniqueId();
+        if (isFloodgatePlayer(uuid)) {
+            return;
+        }
+        routes.initializePlayer(uuid, player.getUsername());
+        if (!player.isActive()) {
+            return;
+        }
         ipDetector.detectIPInfo(player);
         if (player.isActive()) {
-            latency.initializePlayer(player.getUniqueId());
+            latency.initializePlayer(uuid);
+            if (player.isActive()) {
+                return;
+            }
+        }
+        if (!hasNewerSession(uuid, player)) {
+            latency.onPlayerDisconnect(uuid);
+            ipDetector.onPlayerDisconnect(uuid);
         }
     }
 
     public void onPlayerDisconnect(Player player) {
         UUID uuid = player.getUniqueId();
         transfers.onDisconnect(player);
-        if (proxy.getPlayer(uuid).filter(current -> current != player).isPresent()) {
+        if (hasNewerSession(uuid, player)) {
             return;
         }
         latency.onPlayerDisconnect(uuid);
         ipDetector.onPlayerDisconnect(uuid);
+    }
+
+    private boolean hasNewerSession(UUID uuid, Player player) {
+        return proxy.getPlayer(uuid).filter(current -> current != player).isPresent();
     }
 
     public boolean isFloodgatePlayer(UUID uuid) { return ipDetector.isFloodgatePlayer(uuid); }
@@ -68,34 +87,59 @@ public final class PlayerConnectionManager {
     public void setPingMonitorEnabled(UUID uuid, boolean enabled) { latency.setPingMonitorEnabled(uuid, enabled); }
     public String getPlayerLocation(UUID uuid) { return ipDetector.getPlayerLocation(uuid); }
     public String getHistoryRoute(UUID uuid) { return routes.getHistoryRoute(uuid); }
+    public CompletableFuture<String> getHistoryRouteAsync(UUID uuid) { return routes.getHistoryRouteAsync(uuid); }
     public PlayerLatencyMonitor.LatencyStatistics getLatencyStatistics(UUID uuid) { return latency.getLatencyStatistics(uuid); }
+    public boolean isServerRecentlyFailed(UUID uuid, String route) { return failures.isServerRecentlyFailed(uuid, route); }
 
     public void recordLatency(Player player, long ping) {
-        if (ping > 0 && isPingMonitorEnabled(player.getUniqueId()) && !isFloodgatePlayer(player.getUniqueId())) {
-            latency.recordLatency(player, ping, findConnectedRoute(player));
+        if (ping <= 0) {
+            return;
         }
+        UUID uuid = player.getUniqueId();
+        if (!latency.isInitialized(uuid) || !isPingMonitorEnabled(uuid) || isFloodgatePlayer(uuid)) {
+            return;
+        }
+        latency.recordLatency(player, ping, findConnectedRoute(player));
     }
 
     public String findConnectedRoute(Player player) {
-        return player.getVirtualHost().map(config::findConnectedRoute).orElse(null);
+        InetSocketAddress virtualHost = player.getVirtualHost().orElse(null);
+        return virtualHost == null ? null : config.findConnectedRoute(virtualHost);
     }
 
     public String getCurrentRoute(UUID uuid) {
-        return proxy.getPlayer(uuid).map(this::findConnectedRoute).orElse(null);
+        return uuid == null ? null : proxy.getPlayer(uuid).map(this::findConnectedRoute).orElse(null);
     }
 
     public boolean shouldAutoTransferToHistory(Player player) {
-        String route = routes.getHistoryRoute(player.getUniqueId());
-        return canAutoTransfer(player) && route != null && !failures.isServerRecentlyFailed(player.getUniqueId(), route);
+        if (!canAutoTransfer(player)) {
+            return false;
+        }
+        UUID uuid = player.getUniqueId();
+        String route = routes.getHistoryRoute(uuid);
+        return route != null && !failures.isServerRecentlyFailed(uuid, route);
     }
 
     public TransferRule.PlayerContext createPlayerContext(Player player) {
-        TransferRule.PlayerContext context = ipDetector.createPlayerContext(player);
-        return new TransferRule.PlayerContext(context == null ? null : context.getCountry(),
-                context == null ? null : context.getProvince(), context == null ? null : context.getIsp(),
-                routes.hasHistoryRoute(player.getUniqueId()), player.getUniqueId(),
-                player.getVirtualHost().map(InetSocketAddress::getHostString).orElse(""),
-                player.getVirtualHost().map(InetSocketAddress::getPort).orElse(25565));
+        UUID uuid = player.getUniqueId();
+        PlayerIPDetector.IPInfo info = ipDetector.getIPInfo(uuid);
+        if (info == null) {
+            // The bounded display cache may evict an active player. Use the fresh lookup
+            // directly so rule evaluation does not depend on a successful cache insertion.
+            info = ipDetector.detectIPInfo(player);
+        }
+        InetSocketAddress virtualHost = player.getVirtualHost().orElse(null);
+        String host = virtualHost == null ? "" : Objects.requireNonNullElse(virtualHost.getHostString(), "");
+        int port = virtualHost == null ? 25565 : virtualHost.getPort();
+        return new TransferRule.PlayerContext(
+                info == null ? null : info.country,
+                info == null ? null : info.province,
+                info == null ? null : info.isp,
+                routes.hasHistoryRoute(uuid),
+                uuid,
+                host,
+                port,
+                info != null && info.geoUnavailable);
     }
 
     public TransferService.Result inspectTransfer(Player player, String route, boolean automatic) {
@@ -119,20 +163,24 @@ public final class PlayerConnectionManager {
     }
 
     public Optional<UUID> findPlayerUuidByName(String username) { return routes.findPlayerUuidByName(username); }
+    public CompletableFuture<Optional<UUID>> findPlayerUuidByNameAsync(String username) { return routes.findPlayerUuidByNameAsync(username); }
     public Optional<String> getLastKnownUsername(UUID uuid) { return routes.getLastKnownUsername(uuid); }
+    public CompletableFuture<Optional<String>> getLastKnownUsernameAsync(UUID uuid) { return routes.getLastKnownUsernameAsync(uuid); }
 
     public String getPlayerStatusInfo(Player player) {
+        UUID uuid = player.getUniqueId();
         String route = findConnectedRoute(player);
-        StringBuilder status = new StringBuilder(" ➤ 当前延迟: ").append(player.getPing()).append("ms\n")
+        String historyRoute = routes.getHistoryRoute(uuid);
+        StringBuilder status = new StringBuilder(192)
+                .append(" ➤ 当前延迟: ").append(player.getPing()).append("ms\n")
                 .append(" ➤ 当前线路: ").append(route == null ? "默认入口" : route).append("\n")
-                .append(" ➤ 历史线路: ").append(Optional.ofNullable(routes.getCurrentRoute(player.getUniqueId())).orElse("无"))
-                .append("\n").append(" ➤ 延迟监控: ").append(isPingMonitorEnabled(player.getUniqueId()) ? "已启用" : "已禁用")
-                .append("\n");
-        String location = getPlayerLocation(player.getUniqueId());
+                .append(" ➤ 历史线路: ").append(historyRoute == null ? "无" : historyRoute).append("\n")
+                .append(" ➤ 延迟监控: ").append(isPingMonitorEnabled(uuid) ? "已启用" : "已禁用").append("\n");
+        String location = getPlayerLocation(uuid);
         if (location != null) {
             status.append(" ➤ 位置信息: ").append(location).append("\n");
         }
-        PlayerLatencyMonitor.LatencyStatistics statistics = getLatencyStatistics(player.getUniqueId());
+        PlayerLatencyMonitor.LatencyStatistics statistics = getLatencyStatistics(uuid);
         if (statistics != null) {
             status.append(" ➤ 平均延迟: ").append(Math.round(statistics.avgPing)).append("ms (最近")
                     .append(statistics.sampleCount).append("次记录)\n");
@@ -142,6 +190,9 @@ public final class PlayerConnectionManager {
 
     public void shutdown() {
         transfers.shutdown();
+        latency.shutdown();
+        ipDetector.shutdown();
+        failures.shutdown();
         routes.shutdown();
         database.close();
         geoIP.close();
