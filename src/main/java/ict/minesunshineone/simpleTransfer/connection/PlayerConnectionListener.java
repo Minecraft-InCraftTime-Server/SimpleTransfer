@@ -14,12 +14,7 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 
-import java.util.concurrent.CompletableFuture;
-
 public final class PlayerConnectionListener {
-    private static final short PRIORITY_EARLY = 32;
-    private static final short PRIORITY_LAST = -64;
-
     private final PlayerConnectionManager connections;
     private final PlayerLoginMiddleware logins;
     private final PlayerMessages messages;
@@ -31,29 +26,21 @@ public final class PlayerConnectionListener {
         this.messages = messages;
     }
 
-    @Subscribe(priority = PRIORITY_EARLY)
+    @Subscribe
     public EventTask onPostLogin(PostLoginEvent event) {
         Player player = event.getPlayer();
-        CompletableFuture<Void> flow = logins.processPlayerLogin(player).thenCompose(result -> {
-            if (result == null || !player.isActive()) {
-                return CompletableFuture.completedFuture(null);
-            }
-            if (result.getFinalState() == PlayerLoginMiddleware.LoginState.REJECTED) {
+        return EventTask.resumeWhenComplete(logins.processPlayerLogin(player).handle((result, error) -> {
+            if (error == null && result != null && player.isActive()
+                    && result.getFinalState() == PlayerLoginMiddleware.LoginState.REJECTED) {
                 player.disconnect(formatRejectReason(result.getRejectReason()));
-                return CompletableFuture.completedFuture(null);
             }
-            if (result.getFinalState() == PlayerLoginMiddleware.LoginState.TRANSFERRING) {
-                CompletableFuture<Void> transferFuture = connections.awaitTransferCompletion(player);
-                return transferFuture != null ? transferFuture : CompletableFuture.completedFuture(null);
-            }
-            return CompletableFuture.completedFuture(null);
-        }).handle((ignored, error) -> null);
-        return EventTask.resumeWhenComplete(flow);
+            return null;
+        }));
     }
 
-    @Subscribe(priority = PRIORITY_EARLY)
+    @Subscribe
     public void onServerPreConnect(ServerPreConnectEvent event) {
-        // 仅拦截游戏内转移进行中的子服切换，避免破坏转移流程或触发子服数据竞态；不拦截首次进服
+        // 仅拦截游戏内转移进行中的子服切换；绝不拦截首次进服
         if (event.getPreviousServer() != null && connections.isTransferInProgress(event.getPlayer().getUniqueId())) {
             event.setResult(ServerPreConnectEvent.ServerResult.denied());
         }
@@ -71,7 +58,7 @@ public final class PlayerConnectionListener {
         }
     }
 
-    @Subscribe(priority = PRIORITY_LAST)
+    @Subscribe
     public void onDisconnect(DisconnectEvent event) {
         Player player = event.getPlayer();
         logins.onPlayerDisconnect(player);

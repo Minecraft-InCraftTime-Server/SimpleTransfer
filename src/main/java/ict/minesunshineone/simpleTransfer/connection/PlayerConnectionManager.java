@@ -82,7 +82,6 @@ public final class PlayerConnectionManager {
     public boolean isFloodgatePlayer(UUID uuid) { return ipDetector.isFloodgatePlayer(uuid); }
     public boolean isPlayerVersionSupported(Player player) { return transfers.isSupported(player); }
     public boolean isTransferInProgress(UUID uuid) { return transfers.isInProgress(uuid); }
-    public CompletableFuture<Void> awaitTransferCompletion(Player player) { return transfers.awaitTransferCompletion(player); }
     public boolean canAutoTransfer(Player player) { return transfers.canAutoTransfer(player); }
     public boolean isPingMonitorEnabled(UUID uuid) { return latency.isPingMonitorEnabled(uuid); }
     public void setPingMonitorEnabled(UUID uuid, boolean enabled) { latency.setPingMonitorEnabled(uuid, enabled); }
